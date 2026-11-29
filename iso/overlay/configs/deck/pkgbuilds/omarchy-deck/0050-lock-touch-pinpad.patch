@@ -1,6 +1,6 @@
 --- a/shell/plugins/lock/LockView.qml
 +++ b/shell/plugins/lock/LockView.qml
-@@ -143,7 +143,9 @@
+@@ -123,7 +123,9 @@
        id: inputField
        width: root.fieldWidth
        height: root.fieldHeight
@@ -8,12 +8,12 @@
 +      anchors.horizontalCenter: parent.horizontalCenter
 +      anchors.verticalCenter: parent.verticalCenter
 +      anchors.verticalCenterOffset: -200
-       color: Commons.Color.lock.background
+       color: Color.lock.background
        borderSpec: root.inputBorderSpec
        radius: Style.cornerRadius
-@@ -260,5 +262,73 @@
-       font.italic: true
-       horizontalAlignment: Text.AlignHCenter
+@@ -215,5 +217,73 @@
+         verticalAlignment: Text.AlignVCenter
+       }
      }
 +
 +    // MarkyDeck Android-style 3x4 touchscreen PIN pad for handheld wake/unlock.
@@ -36,9 +36,9 @@
 +          width: 116
 +          height: 84
 +          radius: 20
-+          color: pinMouse.pressed ? Commons.Color.lock.borderActive : Commons.Color.lock.background
++          color: pinMouse.pressed ? Color.lock.borderActive : Color.lock.background
 +          border.width: 2
-+          border.color: pinMouse.pressed ? Commons.Color.lock.text : Commons.Color.lock.borderActive
++          border.color: pinMouse.pressed ? Color.lock.text : Color.lock.borderActive
 +          opacity: touchPinPad.enabled ? 0.94 : 0.5
 +
 +          Text {
@@ -46,10 +46,10 @@
 +            textFormat: Text.PlainText
 +            text: parent.modelData
 +            color: pinMouse.pressed
-+              ? Commons.Color.lock.background
++              ? Color.lock.background
 +              : (parent.modelData === "\u232B"
-+                  ? Commons.Color.lock.textError
-+                  : Commons.Color.lock.text)
++                  ? Color.lock.textError
++                  : Color.lock.text)
 +            font.family: Style.font.family
 +            font.pixelSize: 32
 +            font.weight: Font.DemiBold
