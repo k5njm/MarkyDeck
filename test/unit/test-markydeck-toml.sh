@@ -40,7 +40,7 @@ wifi_psk = "supersecretpsk"
 [access]
 enable_ssh = true
 ssh_authorized_keys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey nick@nm1p"]
-tailscale_authkey = "tskey-auth-fake-12345"
+tailscale_authkey = "example-tailscale-authkey-placeholder"
 tailscale_ssh = true
 
 [security]
@@ -79,7 +79,7 @@ cred_enc=$(jq -r '.encryption_password' "$dest1/user_credentials.json")
 [[ $(cat "$dest1/user_encrypt_installation.txt") == true ]] || fail "user_encrypt_installation.txt is true"
 [[ $(cat "$dest1/preinstalls") == yes && $(cat "$dest1/gaming") == yes ]] || fail "preinstalls and gaming are yes"
 grep -qF "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey" "$dest1/authorized_keys" || fail "authorized_keys written"
-[[ $(cat "$dest1/tailscale_authkey") == tskey-auth-fake-12345 ]] || fail "tailscale_authkey written"
+[[ $(cat "$dest1/tailscale_authkey") == example-tailscale-authkey-placeholder ]] || fail "tailscale_authkey written"
 [[ -f "$iwd1/HomeWiFi.psk" ]] || fail "iwd Wi-Fi profile seeded"
 grep -qF "Passphrase=supersecretpsk" "$iwd1/HomeWiFi.psk" || fail "iwd profile contains PSK"
 [[ $(jq -r '.default_agent' "$dest1/markydeck-postinstall.json") == agy ]] || fail "postinstall captures default_agent"
