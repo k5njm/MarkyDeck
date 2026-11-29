@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cmd="${1:-toggle}"
+python3 -c '
+import os, socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(2)
+s.connect(f"/run/user/{os.getuid()}/markydeck-voice.sock")
+s.sendall(sys.argv[1].encode())
+if sys.argv[1] == "status":
+    print(s.recv(64).decode())
+' "$cmd"

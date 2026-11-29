@@ -487,10 +487,22 @@ OMARCHY_MENU = "omarchy-menu"
 # takes the direct one to the same place.
 EMOJI_MENU = "omarchy-menu-emoji"
 
+def _resolve_markydeck_bin(name: str) -> str | None:
+    for d in (os.path.expanduser("~/.local/bin"), "/usr/local/bin"):
+        cand = os.path.join(d, name)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
 MENU_ACTIONS: dict[str, list[str]] = {
     "menu-apps": [OMARCHY_MENU, "toggle", "apps"],
     "menu-root": [OMARCHY_MENU, "toggle"],
     "emoji": [EMOJI_MENU],
+    "voice-ptt-down": [_resolve_markydeck_bin("markydeck-voice-ctl") or "markydeck-voice-ctl", "ptt-down"],
+    "voice-ptt-up": [_resolve_markydeck_bin("markydeck-voice-ctl") or "markydeck-voice-ctl", "ptt-up"],
+    "cheatsheet": [_resolve_markydeck_bin("markydeck-cheatsheet") or "markydeck-cheatsheet"],
+    "screenshot": [_resolve_markydeck_bin("markydeck-screenshot") or "markydeck-screenshot"],
 }
 
 # --- what STEAM+Y runs, and why it is not `killactive` -----------------------
@@ -2287,6 +2299,25 @@ class Mapper:
             if QAM_BUTTON is not None and code == QAM_BUTTON:
                 if value == 1:
                     self.pending_actions.append("menu-root")
+                return []
+            # MarkyDeck desktop bindings (only active when helper binary exists,
+            # leaving installer mode and unit tests without helpers untouched):
+            #   Start (☰) -> Parakeet v3 voice PTT / triple-tap latch
+            #   R4 (BTN_GRIPR) -> timestamped screenshot + latest.png
+            #   R5 (BTN_GRIPR2) -> floating controls cheat-sheet overlay
+            if code == e.BTN_START and _resolve_markydeck_bin("markydeck-voice-ctl"):
+                if value == 1:
+                    self.pending_actions.append("voice-ptt-down")
+                elif value == 0:
+                    self.pending_actions.append("voice-ptt-up")
+                return []
+            if code == getattr(e, "BTN_GRIPR", 549) and _resolve_markydeck_bin("markydeck-screenshot"):
+                if value == 1:
+                    self.pending_actions.append("screenshot")
+                return []
+            if code == getattr(e, "BTN_GRIPR2", 551) and _resolve_markydeck_bin("markydeck-cheatsheet"):
+                if value == 1:
+                    self.pending_actions.append("cheatsheet")
                 return []
         # 🆕 STEAM + THE LEFT STICK'S VERTICAL AXIS IS BRIGHTNESS.
         #

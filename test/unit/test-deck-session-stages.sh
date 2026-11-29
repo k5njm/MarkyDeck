@@ -4415,19 +4415,20 @@ ok_absent "$POWER_UDEV_RULE" \
   "and the udev rule is NOT written first -- both ownership checks run before either write, so a refusal leaves no half-configured machine"
 
 # --- the model gate --------------------------------------------------------
-#
-# 🔴 Every ID_PATH in this stage was measured on ONE model. On an LCD Deck
-# (Jupiter) they may differ, and the two ways that fails are a rule that
-# matches nothing (the duplicate survives -> the suspend loop) or one that
-# matches too much (logind watches nothing -> a dead button). Today's
-# behaviour on an unmeasured model is a menu flash: annoying, and working
-# software. CLAUDE.md forbids claiming support for hardware nobody tested.
+# Both Galileo (OLED) and Jupiter (LCD, measured 2026-11-29) are verified;
+# any other model (e.g. a generic laptop) must still be refused loudly.
 power_reset
 printf 'Jupiter\n' >"$root/sys/class/dmi/id/product_name"
 run_stage_body stage_power_button "$hypr_dead"
-ok_failed "stage-power-button refuses to run on a Jupiter (LCD) Deck"
-ok_in_err "Jupiter" "the refusal names the model it found"
-ok_in_err "$POWER_MODEL" "and the model every measurement behind the stage was taken on"
+ok_rc 0 "stage-power-button succeeds on a verified Jupiter (LCD) Deck"
+ok_in_file "$POWER_UDEV_RULE" "platform-LNXPWRBN:00" "udev rule untags platform-LNXPWRBN:00 on Jupiter"
+
+power_reset
+printf 'ThinkPad X1\n' >"$root/sys/class/dmi/id/product_name"
+run_stage_body stage_power_button "$hypr_dead"
+ok_failed "stage-power-button refuses to run on an unmeasured non-Deck model"
+ok_in_err "ThinkPad X1" "the refusal names the model it found"
+ok_in_err "$POWER_MODEL" "and the verified models"
 ok_in_err "no override flag" \
   "and says there is no flag -- a flag is how 'unverified' quietly becomes 'supported'"
 ok_absent "$POWER_UDEV_RULE" "nothing is written on a model that was never measured"

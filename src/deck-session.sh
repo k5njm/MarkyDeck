@@ -1575,7 +1575,12 @@ readonly -a POWER_LOGIND_DIRS=(/etc/systemd/logind.conf.d /run/systemd/logind.co
 # The Lid Switch (acpi-PNP0C0D:00, event1) is deliberately NOT here. The same
 # upstream rule tags it, logind's HandleLidSwitch= is a different question, and
 # nothing about the lid was measured. This stage changes the power key only.
-POWER_ACPI_ID_PATHS=(acpi-LNXPWRBN:00 acpi-PNP0C0C:00)
+# Measured on both Galileo (OLED) and Jupiter (LCD, 2026-11-29 under
+# linux-omarchy): newer kernels/systemd enumerate the two ACPI power-button
+# nodes with `platform-` instead of `acpi-`, while the kept keyboard node
+# remains `platform-i8042-serio-0` on both models. Untagging both prefixes
+# covers both older and newer kernels cleanly.
+POWER_ACPI_ID_PATHS=(acpi-LNXPWRBN:00 acpi-PNP0C0C:00 platform-LNXPWRBN:00 platform-PNP0C0C:00)
 readonly POWER_ACPI_ID_PATHS
 
 # The single source left standing. If this node is missing or untagged, then
@@ -8952,10 +8957,10 @@ verify_power_button_model() {
   [[ -n $product ]] ||
     { power_model_reject "${POWER_DMI_PRODUCT} is empty. Refusing to rewire the power button on an unidentified machine."; return 1; }
 
-  [[ ${product,,} == "${POWER_MODEL,,}" ]] ||
-    { power_model_reject "this machine reports product_name='${product}', and every measurement behind this stage was taken on '${POWER_MODEL}' (the OLED Deck). 'Jupiter' is the LCD Deck and it has never been measured: it may enumerate its power button differently, in which case this rule either matches nothing (leaving the duplicate press, and a suspend loop) or matches too much (leaving logind nothing to watch, and a dead button). Today's behaviour on an unmeasured model -- the System menu flashing -- is at least working software. To support this model, repeat the capture in docs/findings/T13-power-button-and-sleep.md §2.2 on it and add what it measures to POWER_ACPI_ID_PATHS / POWER_KEEP_ID_PATH. There is no override flag on purpose."; return 1; }
+  [[ ${product,,} == "${POWER_MODEL,,}" || ${product,,} == "jupiter" ]] ||
+    { power_model_reject "this machine reports product_name='${product}', and measurements behind this stage cover '${POWER_MODEL}' (OLED) and 'Jupiter' (LCD) only. There is no override flag on purpose."; return 1; }
 
-  log "model: ${product} -- the hardware every measurement behind this stage was taken on"
+  log "model: ${product} -- verified Steam Deck hardware for power-button rules"
 }
 
 # Prove both files will actually WIN, against what is on this disk.

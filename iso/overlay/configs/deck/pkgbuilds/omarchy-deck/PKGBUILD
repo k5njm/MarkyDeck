@@ -164,6 +164,13 @@ source=('README'
   'pizza-alt-bold.txt'
   'pizza-alt-gradient.txt'
   'pizza-alt-slab.txt'
+  'markydeck-apps'
+  'markydeck-cheatsheet'
+  'markydeck-microsd-automount'
+  'markydeck-screenshot'
+  'markydeck-voice-ctl'
+  'markydeck-voice-daemon.py'
+  'markydeck-voice-setup'
   '0010-lock-blank-timer-20s.patch'
   '0010-lock-blank-timer-20s.meta'
   '0020-limine-interface-rotation.patch'
@@ -172,7 +179,7 @@ source=('README'
   '0030-screensaver-font-fits-panel.meta'
   '0040-limine-boot-timeout.patch'
   '0040-limine-boot-timeout.meta')
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 # The one place the patch payload's destination is written down. The applier's
 # own DEFAULT_PATCH_DIR is /usr/share/omarchy-deck/patches and deck_patches.py's
@@ -301,6 +308,13 @@ package() {
   for pizza_file in pizza.txt pizza-alt-bold.txt pizza-alt-gradient.txt pizza-alt-slab.txt; do
     install -Dm644 "$srcdir/$pizza_file" "$pkgdir/usr/share/omarchy-deck/$pizza_file"
   done
+  # MarkyDeck Phase 1 tools: offline Parakeet v3 voice, R4 screenshot, R5
+  # cheat sheet, persistent microSD automount, and curated app bundles.
+  local md_bin
+  for md_bin in markydeck-apps markydeck-cheatsheet markydeck-microsd-automount markydeck-screenshot markydeck-voice-ctl markydeck-voice-setup; do
+    install -Dm755 "$srcdir/$md_bin" "$pkgdir/usr/local/bin/$md_bin"
+  done
+  install -Dm755 "$srcdir/markydeck-voice-daemon.py" "$pkgdir/usr/local/bin/markydeck-voice-daemon"
   # Both halves of every patch: the .patch and its .meta. A patch without its
   # .meta is not "one post-condition short", it is `bad_meta` and a non-zero
   # exit -- the applier refuses to apply a patch that declares no target and no

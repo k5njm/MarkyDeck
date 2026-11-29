@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Toggle the floating MarkyDeck Controls cheat-sheet window (bound to R5).
+set -euo pipefail
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+if [[ -z ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
+  HYPRLAND_INSTANCE_SIGNATURE=$(find "$XDG_RUNTIME_DIR/hypr" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' 2>/dev/null | sort -rn | head -n 1 | awk '{print $2}')
+  export HYPRLAND_INSTANCE_SIGNATURE
+fi
+if [[ -z ${WAYLAND_DISPLAY:-} ]]; then
+  WAYLAND_DISPLAY=$(basename "$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -name 'wayland-*' ! -name '*.lock' | sort | head -n 1)")
+  export WAYLAND_DISPLAY
+fi
+
+if hyprctl clients -j 2>/dev/null | jq -e '.[] | select(.class == "markydeck-cheatsheet")' >/dev/null 2>&1; then
+  hyprctl dispatch closewindow class:markydeck-cheatsheet >/dev/null 2>&1
+  exit 0
+fi
+
+foot --app-id=markydeck-cheatsheet --title="MarkyDeck Controls" -o pad=16x12 -e bash -c '
+cat <<'\''EOF'\''
+  __  __            _          ____            _
+ |  \/  | __ _ _ __| | ___   _|  _ \  ___  ___| | __
+ | |\/| |/ _` | '\''__| |/ / | | | | | |/ _ \/ __| |/ /
+ | |  | | (_| | |  |   <| |_| | |_| |  __/ (__|   <
+ |_|  |_|\__,_|_|  |_|\_\\__, |____/ \___|\___|_|\_\
+                         |___/
+
+  VOICE INPUT (Parakeet v3 — 100% offline)
+    ☰ (Start) Hold          Push-to-Talk (release to type)
+    ☰ (Start) Triple-tap    Toggle hands-free latched dictation
+
+  BACK PADDLES
+    R4 (upper right)        Screenshot -> ~/Screenshots/latest.png
+    R5 (lower right)        Toggle this Cheat Sheet
+
+  APPS & WINDOWS (Desktop Mode)
+    STEAM (tap)             Apps Menu
+    QAM (⋯)                 Omarchy Menu (return to Gaming Mode)
+    STEAM + B               Terminal
+    STEAM + A               Web Browser
+    STEAM + Y               Close Focused Window
+    STEAM + X               On-Screen Keyboard (OSK)
+
+  NAVIGATION & HARDWARE
+    Right Trackpad          Mouse pointer
+    L2 / R2                 Left / Right click
+    D-Pad / Left Stick      Arrow keys
+    A / B / X / Y           Enter / Esc / Backspace / Space
+    L1 / R1                 Page Up / Page Down
+    STEAM + Left Stick ↕    Screen Brightness
+    STEAM + Right Stick ↔   Switch Workspace (1..5)
+    Power Button            Sleep / Wake
+
+  Press R5, B, Esc, or Enter to close.
+EOF
+read -rsn1
+' &

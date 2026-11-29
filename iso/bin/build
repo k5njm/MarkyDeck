@@ -514,6 +514,12 @@ if [[ -d $DECK_PKGBUILD_STAGING_DIR ]]; then
       build_fail "cannot stage the package session payload: no art in src/pizza-art/."
     deck_session_files+=("pizza-art/${deck_session_art##*/}")
   done
+  if [[ -d "$REPO_ROOT/src/markydeck" ]]; then
+    for markydeck_tool in "$REPO_ROOT"/src/markydeck/*; do
+      [[ -f $markydeck_tool ]] || continue
+      deck_session_files+=("markydeck/${markydeck_tool##*/}")
+    done
+  fi
   for deck_session_file in "${deck_session_files[@]}"; do
     [[ -f "$REPO_ROOT/src/$deck_session_file" ]] ||
       build_fail "cannot stage the package session payload: no src/$deck_session_file."

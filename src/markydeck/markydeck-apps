@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# MarkyDeck curated app bundle installer.
+# Usage:
+#   markydeck-apps list
+#   markydeck-apps install <bundle...>   # ai-agents | dev | comms | browsers | voice | all
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: markydeck-apps {list|install <bundle...>}
+
+Bundles:
+  ai-agents  Antigravity (agy), Pi, Grok, Herdr (CLI + GPUI Desktop + Core)
+  dev        VSCodium, uv, tailscale
+  comms      Zulip Desktop
+  browsers   Firefox
+  voice      Offline Parakeet TDT v3 voice daemon (markydeck-voice-setup)
+  all        Install all bundles above
+EOF
+}
+
+install_ai_agents() {
+  export PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin:${PATH}"
+  mise install antigravity-cli pi grok
+  mkdir -p "${HOME}/.config/omarchy/defaults" "${HOME}/.local/bin"
+  [[ -f "${HOME}/.config/omarchy/defaults/agent" ]] || printf 'agy\n' > "${HOME}/.config/omarchy/defaults/agent"
+  if ! command -v herdr >/dev/null 2>&1; then
+    local tag
+    tag=$(curl -fsSL https://api.github.com/repos/herdrdev/herdr/releases/latest | jq -r .tag_name)
+    curl -fsSL "https://github.com/herdrdev/herdr/releases/download/${tag}/herdr-linux-x86_64" -o "${HOME}/.local/bin/herdr"
+    chmod +x "${HOME}/.local/bin/herdr"
+  fi
+  if ! command -v herdr-app >/dev/null 2>&1; then
+    curl -fsSL https://releases.herdr.dev/app/install.sh | sh
+  fi
+}
+
+install_dev() {
+  sudo pacman -Sy --needed --noconfirm uv tailscale
+  sudo systemctl enable --now tailscaled
+  yay -S --needed --noconfirm vscodium-bin
+}
+
+install_comms() {
+  yay -S --needed --noconfirm zulip-desktop-bin
+}
+
+install_browsers() {
+  sudo pacman -Sy --needed --noconfirm firefox
+}
+
+install_voice() {
+  local setup_bin
+  setup_bin=$(command -v markydeck-voice-setup 2>/dev/null || echo "${HOME}/.local/bin/markydeck-voice-setup")
+  "$setup_bin"
+}
+
+cmd="${1:-}"
+case "$cmd" in
+  list)
+    usage
+    ;;
+  install)
+    shift
+    [[ $# -gt 0 ]] || { usage >&2; exit 2; }
+    for b in "$@"; do
+      case "$b" in
+        ai-agents) install_ai_agents ;;
+        dev)       install_dev ;;
+        comms)     install_comms ;;
+        browsers)  install_browsers ;;
+        voice)     install_voice ;;
+        all)       install_dev; install_browsers; install_comms; install_ai_agents; install_voice ;;
+        *)         echo "markydeck-apps: unknown bundle '$b'" >&2; usage >&2; exit 2 ;;
+      esac
+    done
+    ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac

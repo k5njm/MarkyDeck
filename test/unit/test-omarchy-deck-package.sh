@@ -82,7 +82,8 @@ ISO_ROOT="$REPO_ROOT/iso"
 T12_SRC="$REPO_ROOT/src/omarchy-deck-patches"
 APPLIER_SRC="$T12_SRC/omarchy-deck-apply-patches"
 SESSION_PAYLOAD_FILES=(deck-session.sh deck-input-mapper.py deck-steam-desktop.py deck_osk_layout.py deck_osk_tty.py deck_osk_wayland.py
-  pizza pizza-pizza pizza-ssh pizza.txt pizza-alt-bold.txt pizza-alt-gradient.txt pizza-alt-slab.txt)
+  pizza pizza-pizza pizza-ssh pizza.txt pizza-alt-bold.txt pizza-alt-gradient.txt pizza-alt-slab.txt
+  markydeck-apps markydeck-cheatsheet markydeck-microsd-automount markydeck-screenshot markydeck-voice-ctl markydeck-voice-daemon.py markydeck-voice-setup)
 C6_PACKAGE_FILES=(omarchy-deck-enable-gaming omarchy-deck-enable-gaming.desktop
   omarchy-deck-greeter.qml omarchy-deck-greeter.metadata.desktop)
 DECK_PATCHES_PY="$ISO_ROOT/overlay/configs/airootfs/usr/share/omarchy-iso/orchestrator/deck_patches.py"
