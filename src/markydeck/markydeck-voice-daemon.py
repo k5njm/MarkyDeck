@@ -60,7 +60,7 @@ _notify_lock = threading.Lock()
 _notify_id = 0
 
 
-def _send_notify(title: str, body: str, urgency: str, timeout_ms: int) -> None:
+def _send_notify(title: str, body: str, urgency: str, timeout_ms: int, replace: bool) -> None:
     global _notify_id
     with _notify_lock:
         try:
@@ -68,14 +68,13 @@ def _send_notify(title: str, body: str, urgency: str, timeout_ms: int) -> None:
             if omarchy_notify:
                 cmd = [
                     omarchy_notify,
-                    "--app-name", "MarkyDeck Voice",
                     "-g", "󰍬",
                     "-u", urgency,
                     "-t", str(timeout_ms),
                     "--transient",
                     "-p",
                 ]
-                if _notify_id > 0:
+                if replace and _notify_id > 0:
                     cmd.extend(["-r", str(_notify_id)])
                 cmd.extend([title, body])
             else:
@@ -87,7 +86,7 @@ def _send_notify(title: str, body: str, urgency: str, timeout_ms: int) -> None:
                     "-h", "boolean:transient:true",
                     "-p",
                 ]
-                if _notify_id > 0:
+                if replace and _notify_id > 0:
                     cmd.extend(["-r", str(_notify_id)])
                 cmd.extend([title, body])
             res = subprocess.run(
@@ -105,10 +104,16 @@ def _send_notify(title: str, body: str, urgency: str, timeout_ms: int) -> None:
             pass
 
 
-def notify(title: str, body: str = "", urgency: str = "low", timeout_ms: int = 5000) -> None:
+def notify(
+    title: str,
+    body: str = "",
+    urgency: str = "low",
+    timeout_ms: int = 5000,
+    replace: bool = True,
+) -> None:
     threading.Thread(
         target=_send_notify,
-        args=(title, body, urgency, timeout_ms),
+        args=(title, body, urgency, timeout_ms, replace),
         daemon=True,
     ).start()
 
@@ -149,7 +154,7 @@ def main() -> int:
         rec_started = time.monotonic()
         set_voxtype_state("recording")
         label = "Listening (LATCHED — press ☰ to stop)" if mode == "latch" else "Listening (release ☰ to type)"
-        notify("Voice Input", label, timeout_ms=15000 if mode == "latch" else 10000)
+        notify("Voice Input", label, timeout_ms=15000 if mode == "latch" else 10000, replace=False)
 
     def stop_and_transcribe() -> None:
         nonlocal rec_proc

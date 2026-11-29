@@ -37,7 +37,7 @@ if [[ -f "$nid_file" ]]; then
 fi
 
 if command -v omarchy-notification-send >/dev/null 2>&1; then
-  notify_args=(--app-name "MarkyDeck" -g "󰄀" -u low -t 5000 --transient -p)
+  notify_args=(-g "󰄀" -u low -t 5000 --transient -p)
   [[ -n "$prev_nid" ]] && notify_args+=(-r "$prev_nid")
   new_nid=$(omarchy-notification-send "${notify_args[@]}" \
     "Screenshot Saved" "$(basename "$file") (also ~/Screenshots/latest.png)" 2>/dev/null || true)
