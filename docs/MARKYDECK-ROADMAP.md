@@ -20,7 +20,7 @@ Goal: **One clean ISO re-install brings up a Steam Deck (LCD `Jupiter` or OLED `
 
 ---
 
-## Phase 1 — Bake Live Prototypes into `MarkyDeck` Package & Repo
+## Phase 1 — Bake Live Prototypes into `MarkyDeck` Package & Repo *(Complete)*
 
 Move everything we validated live on `markydeck` into `src/` so every fresh install gets it automatically:
 
@@ -38,7 +38,7 @@ Move everything we validated live on `markydeck` into `src/` so every fresh inst
 
 ---
 
-## Phase 2 — Autonomous Provisioning (`markydeck.toml` / CIDATA)
+## Phase 2 — Autonomous Provisioning (`markydeck.toml` / CIDATA) *(Complete)*
 
 Zero-ISO-rebuild, agent-friendly installation inspired by Raspberry Pi Imager + cloud-init:
 
@@ -54,7 +54,7 @@ Zero-ISO-rebuild, agent-friendly installation inspired by Raspberry Pi Imager + 
 
 ---
 
-## Phase 3 — LUKS2 + TPM2 + Android-Style Touch PIN Pad
+## Phase 3 — LUKS2 + TPM2 + Android-Style Touch PIN Pad *(Complete)*
 
 "Type your PIN once at cold boot → autologin, type again on wake/screensaver":
 
@@ -75,7 +75,11 @@ Zero-ISO-rebuild, agent-friendly installation inspired by Raspberry Pi Imager + 
    - Persistent step breadcrumbs (`Drive → Wi-Fi → Options → Apps → Security → Account → Review → Install`).
    - Non-flickering live progress footer (phase, %, MB/s, ETA) + built-in scrollable log viewer.
    - Eliminates duplicate disk prompts and confusing masked confirmation screens.
-2. **Game-style Radial / Command Palette (Desktop Mode)**
+2. **OS-Level Voice Commands (Intent Router)**
+   - Dedicated shortcut (e.g., `Select (⧉)` hold or `STEAM + ☰`, separate from `☰` text dictation) that routes offline Parakeet TDT v3 transcripts to OS/Hyprland actions instead of typing into the active text field.
+   - Example commands: *"open pi"*, *"switch to zulip"*, *"workspace 2"*, *"take screenshot"*, *"maximize window"*, *"next window"*, *"lock screen"*, *"gaming mode"*.
+   - Fast deterministic matcher first (sub-50ms) with optional local-LLM fallback for fuzzy/natural-language commands, plus a brief toast confirmation of the executed action.
+3. **Game-style Radial / Command Palette (Desktop Mode)**
    - Thumbstick/touch radial menu for 1-tap common actions (new terminal, split pane, screenshot, voice latch, switch workspace, return to Gaming Mode) without ever needing the OSK.
-3. **CI / Upstream Pinning**
+4. **CI / Upstream Pinning**
    - Optional Arch Linux Archive (`archive.archlinux.org/repos/YYYY/MM/DD`) 14-day delay pin for supply-chain stability alongside biweekly automated builds.
