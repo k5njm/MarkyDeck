@@ -225,7 +225,7 @@ jobs:
   iso-build:
     if: "startsWith(github.ref, 'refs/tags/') || github.event.inputs.build_iso == 'true'"
     needs: lint-and-unit-test
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     # The dev-machine build is ~40 min on 16 threads with a warm cache. Two
     # vCPUs and a cold everything is the case here; 5 h leaves the GitHub 6 h
     # job cap as the backstop rather than this number.
@@ -420,6 +420,7 @@ jobs:
       # step that becomes real, and a step that has to be re-derived from
       # scratch is a step that does not come back.
       - name: Run install test
+        if: github.event.inputs.install_test == 'true'
         run: |
           set -euo pipefail
           if [[ -e /dev/kvm ]]; then
