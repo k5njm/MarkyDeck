@@ -4442,7 +4442,7 @@ deck_form_is_oled_deck() {
   # Trailing newlines are command-substitution-stripped by $(<...); a
   # literal "Galileo\n" from sysfs therefore compares equal. Embedded
   # whitespace or case drift does NOT match: fail closed, never fuzzy.
-  if [[ $product == Galileo && $vendor == *Valve* ]]; then
+  if [[ ( $product == Galileo || $product == Jupiter ) && $vendor == *Valve* ]]; then
     return 0
   fi
   return 1

@@ -74,7 +74,7 @@ deck_early_require_oled() {
   local product="" vendor=""
   [[ -r $product_path ]] && product=$(<"$product_path")
   [[ -r $vendor_path ]] && vendor=$(<"$vendor_path")
-  if [[ $product == Galileo && $vendor == *Valve* ]]; then
+  if [[ ( $product == Galileo || $product == Jupiter ) && $vendor == *Valve* ]]; then
     return 0
   fi
   local msg="refusing to wipe on unverified hardware (product='${product:-unreadable}', vendor='${vendor:-unreadable}'): OLED Steam Deck (Galileo/Valve) with internal SSD or microSD only"

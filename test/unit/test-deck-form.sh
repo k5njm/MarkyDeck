@@ -995,7 +995,7 @@ printf 'ThinkPad X1\n' >"$work/dmi-generic-fake/product_name"
 printf 'LENOVO\n' >"$work/dmi-generic-fake/sys_vendor"
 : >"$work/s0-deadend.log"
 
-# 1. Jupiter (unverified LCD): REFUSE.
+# 1. Jupiter (LCD Steam Deck): ACCEPT.
 : >"$work/s0-early-jupiter.log"
 unset disk 2>/dev/null || true
 set +e
@@ -1006,13 +1006,13 @@ DECK_EARLY_LOG="$work/s0-early-jupiter.log" \
   deck_form_start_early_install /dev/nvme0n1 >/dev/null 2>&1
 jupiter_rc=$?
 set -e
-[[ $jupiter_rc -ne 0 ]] || fail "Jupiter (unverified LCD) must REFUSE the wipe, not start it"
-LC_ALL=C grep -qF "DEAD_END_CALLED" "$work/s0-deadend.log" ||
-  fail "Jupiter refusal must show the dead end"
-[[ ! -s "$work/s0-early-jupiter.log" ]] ||
-  fail "Jupiter: 'early start' must NEVER be invoked" "$(cat "$work/s0-early-jupiter.log")"
-[[ -z ${disk:-} ]] || fail "Jupiter: 'disk' must stay unset" "got: $disk"
-pass "start on Jupiter (LCD, unverified) refuses before invoking early"
+[[ $jupiter_rc -eq 0 ]] || fail "Jupiter (LCD Steam Deck) must PASS the wipe gate"
+[[ ! -s "$work/s0-deadend.log" ]] ||
+  fail "Jupiter must not hit the dead end"
+[[ -s "$work/s0-early-jupiter.log" ]] ||
+  fail "Jupiter: 'early start' must be invoked"
+[[ ${disk:-} == /dev/nvme0n1 ]] || fail "Jupiter: 'disk' must be set" "got: ${disk:-}"
+pass "start on Jupiter (LCD Steam Deck) passes the wipe gate and invokes early"
 
 # 2. Generic laptop disk (wrong DMI): REFUSE.
 : >"$work/s0-deadend.log"
@@ -1069,21 +1069,19 @@ LC_ALL=C grep -qF "not a verified OLED Deck" <<<"$nodmi_out" ||
   fail "unreadable DMI: 'early start' must NEVER be invoked" "$(cat "$work/s0-early-nodmi.log")"
 pass "start with unreadable DMI refuses loudly before invoking early"
 
-# 5. Predicate unit pins: OLED yes, Jupiter/generic/empty no.
+# 5. Predicate unit pins: Galileo + Jupiter yes, generic/empty no.
 DECK_DMI_PRODUCT="$work/dmi-oled/product_name" \
 DECK_DMI_VENDOR="$work/dmi-oled/sys_vendor" \
-  deck_form_is_oled_deck || fail "Galileo/Valve must PASS the OLED wipe gate"
-if DECK_DMI_PRODUCT="$work/dmi-jupiter-fake/product_name" \
-   DECK_DMI_VENDOR="$work/dmi-jupiter-fake/sys_vendor" \
-     deck_form_is_oled_deck; then
-  fail "Jupiter must FAIL the OLED wipe gate (kernel selection still accepts it -- the wipe must not)"
-fi
+  deck_form_is_oled_deck || fail "Galileo/Valve must PASS the Deck wipe gate"
+DECK_DMI_PRODUCT="$work/dmi-jupiter-fake/product_name" \
+DECK_DMI_VENDOR="$work/dmi-jupiter-fake/sys_vendor" \
+  deck_form_is_oled_deck || fail "Jupiter/Valve must PASS the Deck wipe gate"
 if DECK_DMI_PRODUCT="$work/dmi-generic-fake/product_name" \
    DECK_DMI_VENDOR="$work/dmi-generic-fake/sys_vendor" \
      deck_form_is_oled_deck; then
-  fail "a generic laptop must FAIL the OLED wipe gate"
+  fail "a generic laptop must FAIL the Deck wipe gate"
 fi
-pass "deck_form_is_oled_deck passes Galileo/Valve and fails Jupiter + generic (kernel gate stays broad)"
+pass "deck_form_is_oled_deck passes Galileo/Valve and Jupiter/Valve, fails generic"
 unset -f deck_form_disk_dead_end
 
 
