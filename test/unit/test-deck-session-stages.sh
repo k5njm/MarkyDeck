@@ -3959,6 +3959,7 @@ for repo in "${VALVE_REPOS[@]}"; do
   ok_in_file /etc/pacman.conf "[${repo}]" "it appends [${repo}] to pacman.conf"
 done
 ok_in_file /etc/pacman.conf "SigLevel = Never" "the Valve sections carry SigLevel = Never (unsigned mirror)"
+ok_in_file /etc/pacman.conf "IgnorePkg = gamescope" "stage-valve-repos pins gamescope via IgnorePkg under [options]"
 ok_called "pacman -Sy" "it syncs the databases after adding the repos"
 ok_in_file "$VALVE_HOOK_SKEL" "${INSTALL_MARKER_TEXT}" "it seeds ${VALVE_HOOK_SKEL} with the ownership marker"
 [[ -x "$FAKE_HOME/${VALVE_HOOK_REL}" ]] ||
@@ -4013,6 +4014,9 @@ for repo in "${VALVE_REPOS[@]}"; do
     fail_test "the hook's Server line is byte-identical to VALVE_MIRROR" "expected exactly: Server = ${VALVE_MIRROR}"$'\n'"got:"$'\n'"$(grep '^Server' "$hook_conf")"
 done
 pass "every appended Server line is byte-identical to VALVE_MIRROR -- pacman's \$repo/\$arch placeholders reach pacman.conf verbatim"
+grep -qxF "IgnorePkg = gamescope" "$hook_conf" ||
+  fail_test "the hook adds IgnorePkg = gamescope under [options]" "$(cat "$hook_conf")"
+pass "the hook ensures IgnorePkg = gamescope under [options] so pacman -Syu/-Syyuu cannot replace Valve's gamescope"
 cp "$hook_conf" "$hook_work/once.conf"
 # shellcheck disable=SC2031  # PATH is set for this one hook invocation only: same hook-local shadowing as the first run.
 PATH="$hook_work/bin:$stub_bin:$PATH" bash "$hook_work/hook.sh" >"$hook_work/hook2.out" 2>"$hook_work/hook2.err" ||

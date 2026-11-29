@@ -237,11 +237,15 @@ readonly SELECT_BIN=/usr/local/bin/deck-session-select
 # the wrong build is gamescope, and it is qualified at every call site
 # (${GAMESCOPE_VALVE_SPEC}) instead.
 #
-# NOT IgnorePkg, deliberately: IgnorePkg=gamescope would freeze the name in BOTH
-# repos, so Valve's own bugfix/security updates to the session would stop too --
-# and it is a pacman.conf line, so `omarchy refresh pacman` wipes it through
-# the same destruction event as the repos. It needs the hook anyway and then
-# adds a version freeze on top. Rejected.
+# IgnorePkg = gamescope IS required (upstream issue #16): pacman resolves
+# `-Syu` and `-Syyuu` by REPO ORDER and does not remember which repo an
+# installed package came from. Because `[extra]` precedes `[jupiter-staging]`,
+# any `omarchy-update` (`pacman -Syu`) when `extra/gamescope` is newer — and
+# every `omarchy refresh pacman` (`pacman -Syyuu`) — replaces Valve's session-
+# bearing gamescope with Arch's bare compositor and breaks Gaming Mode.
+# Ensuring `IgnorePkg = gamescope` under `[options]` in both `stage_valve_repos`
+# and `10-valve-repos.hook` prevents automated updates from clobbering it while
+# still allowing explicit `sudo pacman -S jupiter-staging/gamescope` updates.
 readonly -a VALVE_REPOS=(jupiter-staging holo-staging)
 # $repo/$arch are pacman's own variables and must reach pacman.conf unexpanded.
 # shellcheck disable=SC2016  # intentional single quotes: $repo/$arch are pacman's own variables, expanded on the Deck, not here.
@@ -2498,14 +2502,15 @@ EOF
 render_valve_hook() {
   cat <<EOF
 #!/usr/bin/env bash
-# Re-append Valve's repos after 'omarchy refresh pacman' replaces
-# /etc/pacman.conf wholesale. Installed by ${PROG}.sh stage-valve-repos.
+# Re-append Valve's repos and pin gamescope via IgnorePkg after
+# 'omarchy refresh pacman' replaces /etc/pacman.conf wholesale.
+# Installed by ${PROG}.sh stage-valve-repos.
 # ${INSTALL_MARKER}
 #
 # Runs as the invoking user with a warm sudo cache (that is the contract of
 # ~/.config/omarchy/hooks/pre-refresh-pacman.d/), AFTER the channel template
-# is copied and BEFORE 'pacman -Syyuu' runs -- so the upgrade resolves
-# ${GAMESCOPE_VALVE_SPEC} instead of Arch's bare gamescope.
+# is copied and BEFORE 'pacman -Syyuu' runs -- so the upgrade does not replace
+# ${GAMESCOPE_VALVE_SPEC} with Arch's bare extra/gamescope.
 set -euo pipefail
 CONF=/etc/pacman.conf
 for repo in ${VALVE_REPOS[*]}; do
@@ -2516,6 +2521,22 @@ for repo in ${VALVE_REPOS[*]}; do
   # unquoted heredoc would expand the unbound \$arch and die before tee runs.
   printf '\n[%s]\nServer = %s\nSigLevel = Never\n' "\$repo" '${VALVE_MIRROR}' | sudo tee -a "\$CONF" >/dev/null
 done
+if ! grep -Eq '^[[:space:]]*IgnorePkg[[:space:]]*=.*(^|[[:space:]])gamescope([[:space:]]|$)' "\$CONF"; then
+  updated=\$(awk '
+    BEGIN { in_opts = 0; done = 0 }
+    /^\[options\][[:space:]]*\$/ { print; in_opts = 1; next }
+    /^\[/ {
+      if (in_opts && !done) { print "IgnorePkg = gamescope"; done = 1 }
+      in_opts = 0; print; next
+    }
+    in_opts && !done && /^[[:space:]]*IgnorePkg[[:space:]]*=/ {
+      print \$0 " gamescope"; done = 1; next
+    }
+    { print }
+    END { if (in_opts && !done) print "IgnorePkg = gamescope" }
+  ' "\$CONF")
+  printf '%s\n' "\$updated" | sudo tee "\$CONF" >/dev/null
+fi
 EOF
 }
 
@@ -2551,6 +2572,30 @@ stage_valve_repos() {
     $SUDO grep -qE "^\[${repo}\]" /etc/pacman.conf ||
       fail "wrote [${repo}] to /etc/pacman.conf but it is not there on re-read -- is / read-only or full?"
   done
+
+  if ! $SUDO grep -Eq '^[[:space:]]*IgnorePkg[[:space:]]*=.*(^|[[:space:]])gamescope([[:space:]]|$)' /etc/pacman.conf; then
+    log "pacman.conf: adding IgnorePkg = gamescope under [options]"
+    local updated_conf
+    updated_conf=$($SUDO cat /etc/pacman.conf | awk '
+      BEGIN { in_opts = 0; done = 0 }
+      /^\[options\][[:space:]]*$/ { print; in_opts = 1; next }
+      /^\[/ {
+        if (in_opts && !done) { print "IgnorePkg = gamescope"; done = 1 }
+        in_opts = 0; print; next
+      }
+      in_opts && !done && /^[[:space:]]*IgnorePkg[[:space:]]*=/ {
+        print $0 " gamescope"; done = 1; next
+      }
+      { print }
+      END { if (in_opts && !done) print "IgnorePkg = gamescope" }
+    ') || fail "could not transform /etc/pacman.conf to add IgnorePkg = gamescope"
+    printf '%s\n' "$updated_conf" | $SUDO tee /etc/pacman.conf >/dev/null ||
+      fail "could not write IgnorePkg = gamescope to /etc/pacman.conf"
+    $SUDO grep -Eq '^[[:space:]]*IgnorePkg[[:space:]]*=.*(^|[[:space:]])gamescope([[:space:]]|$)' /etc/pacman.conf ||
+      fail "wrote IgnorePkg = gamescope to /etc/pacman.conf but it is not there on re-read"
+  else
+    log "pacman.conf: IgnorePkg already includes gamescope"
+  fi
 
   # The hook that survives `omarchy refresh pacman`. Both surfaces: the
   # invoking user's copy (the one the hook runner reads) and /etc/skel's (for
