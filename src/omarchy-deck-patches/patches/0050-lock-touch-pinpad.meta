@@ -1,0 +1,14 @@
+# 0050-lock-touch-pinpad -- metadata and post-conditions.
+#
+# Adds an Android-style 3x4 touchscreen PIN pad beneath the lock-screen
+# password field in Omarchy's Quickshell LockView.qml so handheld Steam Deck
+# users can tap their PIN to unlock after sleep/wake without a keyboard.
+# Physical keyboard input continues to work alongside touch input.
+
+requirement: docs/MARKYDECK-ROADMAP.md Phase 3 -- Android-style 3x4 touchscreen PIN pad on Desktop Mode lock screen
+description: shell/plugins/lock/LockView.qml add markydeckTouchPinPad 3x4 Grid beneath inputField
+target: shell/plugins/lock/LockView.qml
+
+assert_count: shell/plugins/lock/LockView.qml|objectName: "markydeckTouchPinPad"|1
+assert_count: shell/plugins/lock/LockView.qml|anchors\.verticalCenterOffset: -200|1
+qmllint: shell/plugins/lock/LockView.qml

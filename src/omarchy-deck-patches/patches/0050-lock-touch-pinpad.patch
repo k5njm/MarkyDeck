@@ -1,0 +1,87 @@
+--- a/shell/plugins/lock/LockView.qml
++++ b/shell/plugins/lock/LockView.qml
+@@ -143,7 +143,9 @@
+       id: inputField
+       width: root.fieldWidth
+       height: root.fieldHeight
+-      anchors.centerIn: parent
++      anchors.horizontalCenter: parent.horizontalCenter
++      anchors.verticalCenter: parent.verticalCenter
++      anchors.verticalCenterOffset: -200
+       color: Commons.Color.lock.background
+       borderSpec: root.inputBorderSpec
+       radius: Style.cornerRadius
+@@ -260,5 +262,73 @@
+       font.italic: true
+       horizontalAlignment: Text.AlignHCenter
+     }
++
++    // MarkyDeck Android-style 3x4 touchscreen PIN pad for handheld wake/unlock.
++    Grid {
++      id: touchPinPad
++      objectName: "markydeckTouchPinPad"
++      columns: 3
++      rowSpacing: 14
++      columnSpacing: 16
++      anchors.top: inputField.bottom
++      anchors.topMargin: 28
++      anchors.horizontalCenter: inputField.horizontalCenter
++      enabled: root.inputEnabled && !root.authenticatingPassword
++
++      Repeater {
++        model: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "\u232B", "0", "\u2713"]
++
++        Rectangle {
++          required property string modelData
++          width: 116
++          height: 84
++          radius: 20
++          color: pinMouse.pressed ? Commons.Color.lock.borderActive : Commons.Color.lock.background
++          border.width: 2
++          border.color: pinMouse.pressed ? Commons.Color.lock.text : Commons.Color.lock.borderActive
++          opacity: touchPinPad.enabled ? 0.94 : 0.5
++
++          Text {
++            anchors.centerIn: parent
++            textFormat: Text.PlainText
++            text: parent.modelData
++            color: pinMouse.pressed
++              ? Commons.Color.lock.background
++              : (parent.modelData === "\u232B"
++                  ? Commons.Color.lock.textError
++                  : Commons.Color.lock.text)
++            font.family: Style.font.family
++            font.pixelSize: 32
++            font.weight: Font.DemiBold
++          }
++
++          MouseArea {
++            id: pinMouse
++            anchors.fill: parent
++            onClicked: {
++              root.wakeRequested()
++              if (root.failureMessage.length > 0) root.clearFailureRequested()
++              if (parent.modelData === "\u232B") {
++                if (root.passwordText.length > 0) {
++                  root.passwordTextEdited(root.passwordText.slice(0, -1))
++                }
++              } else if (parent.modelData === "\u2713") {
++                const submitted = root.passwordText
++                root.passwordTextEdited("")
++                if (submitted.length > 0) root.submitPassword(submitted)
++              } else {
++                root.passwordTextEdited(root.passwordText + parent.modelData)
++              }
++            }
++            onPressAndHold: {
++              if (parent.modelData === "\u232B") {
++                root.wakeRequested()
++                root.passwordTextEdited("")
++              }
++            }
++          }
++        }
++      }
++    }
+   }
+ }

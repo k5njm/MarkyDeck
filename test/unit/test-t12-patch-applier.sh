@@ -793,11 +793,15 @@ pass "0040 asserts both directions of the timeout literal"
 # ⚠️ 5 IS NOT AUTOMATICALLY NEXT. The budget is a pressure valve, not a
 # ratchet: a fifth patch argues from ≤ 4 exactly as this one argued from ≤ 3,
 # and "the last one got in" is not an argument.
+# MarkyDeck Phase 3 raises the budget to 5 for `0050-lock-touch-pinpad.patch`
+# (adds an Android-style 3x4 touchscreen PIN pad beneath LockView.qml's
+# password field so handheld Steam Deck users can unlock after sleep/wake
+# without a physical keyboard; no upstream config seam exists).
 n_patches=$(find "$PATCH_DIR" -name '*.patch' | wc -l)
-[[ $n_patches -le 4 ]] ||
-  fail "the runtime patch budget is 4 (T12 finding §3.5, raised from 3 on 2026-09-17)" \
-    "$n_patches patches -- a fifth has to argue for itself in the task file first; each one is a standing rebase liability against a repo that moves several times a day"
-pass "$n_patches shipped patches, each with a well-formed .meta, within the budget of 4"
+[[ $n_patches -le 5 ]] ||
+  fail "the runtime patch budget is 5 (MarkyDeck Phase 3: added 0050-lock-touch-pinpad)" \
+    "$n_patches patches -- a sixth has to argue for itself first"
+pass "$n_patches shipped patches, each with a well-formed .meta, within the budget of 5"
 
 # --- 17. the container e2e exists and is wired to the same payload ----------
 

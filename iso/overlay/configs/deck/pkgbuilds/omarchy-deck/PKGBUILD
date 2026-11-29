@@ -166,7 +166,11 @@ source=('README'
   'pizza-alt-slab.txt'
   'markydeck-apps'
   'markydeck-cheatsheet'
+  'markydeck-initrd-pinpad.c'
+  'markydeck-luks-tpm2-enroll'
   'markydeck-microsd-automount'
+  'markydeck-pinpad-hook'
+  'markydeck-pinpad.service'
   'markydeck-screenshot'
   'markydeck-voice-ctl'
   'markydeck-voice-daemon.py'
@@ -178,8 +182,10 @@ source=('README'
   '0030-screensaver-font-fits-panel.patch'
   '0030-screensaver-font-fits-panel.meta'
   '0040-limine-boot-timeout.patch'
-  '0040-limine-boot-timeout.meta')
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+  '0040-limine-boot-timeout.meta'
+  '0050-lock-touch-pinpad.patch'
+  '0050-lock-touch-pinpad.meta')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 # The one place the patch payload's destination is written down. The applier's
 # own DEFAULT_PATCH_DIR is /usr/share/omarchy-deck/patches and deck_patches.py's
@@ -308,13 +314,17 @@ package() {
   for pizza_file in pizza.txt pizza-alt-bold.txt pizza-alt-gradient.txt pizza-alt-slab.txt; do
     install -Dm644 "$srcdir/$pizza_file" "$pkgdir/usr/share/omarchy-deck/$pizza_file"
   done
-  # MarkyDeck Phase 1 tools: offline Parakeet v3 voice, R4 screenshot, R5
-  # cheat sheet, persistent microSD automount, and curated app bundles.
+  # MarkyDeck Phase 1 & Phase 3 tools: offline Parakeet v3 voice, R4 screenshot,
+  # R5 cheat sheet, persistent microSD automount, curated app bundles, and
+  # LUKS2+TPM2 Android-style initramfs touch PIN pad.
   local md_bin
-  for md_bin in markydeck-apps markydeck-cheatsheet markydeck-microsd-automount markydeck-screenshot markydeck-voice-ctl markydeck-voice-setup; do
+  for md_bin in markydeck-apps markydeck-cheatsheet markydeck-luks-tpm2-enroll markydeck-microsd-automount markydeck-screenshot markydeck-voice-ctl markydeck-voice-setup; do
     install -Dm755 "$srcdir/$md_bin" "$pkgdir/usr/local/bin/$md_bin"
   done
   install -Dm755 "$srcdir/markydeck-voice-daemon.py" "$pkgdir/usr/local/bin/markydeck-voice-daemon"
+  install -Dm644 "$srcdir/markydeck-initrd-pinpad.c" "$pkgdir/usr/share/omarchy-deck/markydeck-initrd-pinpad.c"
+  install -Dm644 "$srcdir/markydeck-pinpad-hook" "$pkgdir/usr/share/omarchy-deck/markydeck-pinpad-hook"
+  install -Dm644 "$srcdir/markydeck-pinpad.service" "$pkgdir/usr/share/omarchy-deck/markydeck-pinpad.service"
   # Both halves of every patch: the .patch and its .meta. A patch without its
   # .meta is not "one post-condition short", it is `bad_meta` and a non-zero
   # exit -- the applier refuses to apply a patch that declares no target and no
@@ -336,4 +346,8 @@ package() {
     "$pkgdir/$_patchdir/0040-limine-boot-timeout.patch"
   install -Dm644 "$srcdir/0040-limine-boot-timeout.meta" \
     "$pkgdir/$_patchdir/0040-limine-boot-timeout.meta"
+  install -Dm644 "$srcdir/0050-lock-touch-pinpad.patch" \
+    "$pkgdir/$_patchdir/0050-lock-touch-pinpad.patch"
+  install -Dm644 "$srcdir/0050-lock-touch-pinpad.meta" \
+    "$pkgdir/$_patchdir/0050-lock-touch-pinpad.meta"
 }

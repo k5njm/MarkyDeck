@@ -600,7 +600,10 @@ done
 session_dests=()
 for f in "${SESSION_PAYLOAD_FILES[@]}"; do
   if [[ -f "$REPO_ROOT/src/markydeck/$f" ]]; then
-    session_dests+=("usr/local/bin/${f%.py}")
+    case "$f" in
+      *.c|*-hook|*.service) session_dests+=("usr/share/omarchy-deck/$f") ;;
+      *) session_dests+=("usr/local/bin/${f%.py}") ;;
+    esac
   else
     session_dests+=("usr/share/omarchy-deck/$f")
   fi
@@ -624,9 +627,12 @@ count "package() installs exactly ${#expected_list[@]} enumerated paths: T12 sea
   fail "C6 opt-in and installed session script are executable"
 for f in "${SESSION_PAYLOAD_FILES[@]}"; do
   if [[ -f "$REPO_ROOT/src/markydeck/$f" ]]; then
-    dst_name=${f%.py}
-    cmp -s "$REPO_ROOT/src/markydeck/$f" "$pkg_dst/usr/local/bin/$dst_name" ||
-      fail "the installed MarkyDeck tool $dst_name matches canonical src/markydeck/$f byte-for-byte"
+    case "$f" in
+      *.c|*-hook|*.service) dst_path="$pkg_dst/usr/share/omarchy-deck/$f" ;;
+      *) dst_path="$pkg_dst/usr/local/bin/${f%.py}" ;;
+    esac
+    cmp -s "$REPO_ROOT/src/markydeck/$f" "$dst_path" ||
+      fail "the installed MarkyDeck asset $f matches canonical src/markydeck/$f byte-for-byte"
     continue
   fi
   canonical="$REPO_ROOT/src/$f"

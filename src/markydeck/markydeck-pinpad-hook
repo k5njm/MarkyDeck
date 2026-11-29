@@ -1,0 +1,30 @@
+#!/bin/bash
+# mkinitcpio install hook for MarkyDeck Android-style initramfs touch PIN pad.
+
+build() {
+    # Ensure touchscreen (FTS3528 / hid-multitouch over I2C) & controller drivers
+    # are available in the initramfs alongside early KMS.
+    local mod
+    for mod in i2c-designware-core i2c-designware-platform i2c-hid i2c-hid-acpi hid-multitouch hid-steam tpm_crb; do
+        add_module "${mod}?"
+    done
+
+    if [[ -x /usr/local/bin/markydeck-initrd-pinpad ]]; then
+        add_binary /usr/local/bin/markydeck-initrd-pinpad /usr/bin/markydeck-initrd-pinpad
+    elif [[ -x /usr/bin/markydeck-initrd-pinpad ]]; then
+        add_binary /usr/bin/markydeck-initrd-pinpad /usr/bin/markydeck-initrd-pinpad
+    fi
+
+    if [[ -f /usr/lib/systemd/system/markydeck-pinpad.service ]]; then
+        add_file /usr/lib/systemd/system/markydeck-pinpad.service
+        add_symlink /usr/lib/systemd/system/cryptsetup-pre.target.wants/markydeck-pinpad.service \
+            /usr/lib/systemd/system/markydeck-pinpad.service
+    fi
+}
+
+help() {
+    cat <<HELPEOF
+This hook installs the MarkyDeck touchscreen/D-pad PIN pad agent for
+systemd-cryptsetup (LUKS2 + TPM2-with-PIN) in a systemd initramfs.
+HELPEOF
+}

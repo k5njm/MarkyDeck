@@ -390,7 +390,7 @@ count "test staged the session payload from canonical src/ (${staged[*]})"
 for f in README LICENSE omarchy-deck-apply-patches 50-omarchy-deck-reapply-patches.hook omarchy-deck-patch-check.service omarchy-deck-greeter.qml omarchy-deck-greeter.metadata.desktop; do
   cp "$PKG_DIR/$f" "$pkg_src/$f" 2>/dev/null || true
 done
-for f in 0010-lock-blank-timer-20s 0020-limine-interface-rotation 0030-screensaver-font-fits-panel 0040-limine-boot-timeout; do
+for f in 0010-lock-blank-timer-20s 0020-limine-interface-rotation 0030-screensaver-font-fits-panel 0040-limine-boot-timeout 0050-lock-touch-pinpad; do
   cp "$PKG_DIR/$f.patch" "$pkg_src/$f.patch" 2>/dev/null || true
   cp "$PKG_DIR/$f.meta" "$pkg_src/$f.meta" 2>/dev/null || true
 done
@@ -417,10 +417,13 @@ count "package() really installs an executable action and the launcher (executed
 # be installed beside the packaged copy, or a stage dies on a live system.
 for f in "${staged[@]}"; do
   if [[ $f == markydeck/* ]]; then
-    md_dst="$pkg_dst/usr/local/bin/${f#markydeck/}"
-    md_dst="${md_dst%.py}"
+    base="${f#markydeck/}"
+    case "$base" in
+      *.c|*-hook|*.service) md_dst="$pkg_dst/usr/share/omarchy-deck/$base" ;;
+      *) md_dst="$pkg_dst/usr/local/bin/${base%.py}" ;;
+    esac
     [[ -f $md_dst ]] \
-      || fail "package() does not install ${f##*/} to /usr/local/bin"
+      || fail "package() does not install ${f##*/} to expected destination ($md_dst)"
     cmp -s "$REPO_ROOT/src/$f" "$md_dst" \
       || fail "installed ${f##*/} differs from src/$f"
     continue
