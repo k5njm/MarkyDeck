@@ -29,9 +29,24 @@ ln -sfn "$file" "${dir}/latest.png"
 if command -v wl-copy >/dev/null 2>&1; then
   printf '%s' "$file" | wl-copy 2>/dev/null || true
 fi
-if command -v notify-send >/dev/null 2>&1; then
-  notify-send -a "MarkyDeck" -t 2000 \
-    -h string:x-canonical-private-synchronous:markydeck-shot \
-    "Screenshot Saved" "$(basename "$file") (also ~/Screenshots/latest.png)" 2>/dev/null || true
+nid_file="${XDG_RUNTIME_DIR}/markydeck-screenshot.nid"
+prev_nid=""
+if [[ -f "$nid_file" ]]; then
+  prev_nid=$(cat "$nid_file" 2>/dev/null || true)
+  [[ "$prev_nid" =~ ^[0-9]+$ ]] || prev_nid=""
+fi
+
+if command -v omarchy-notification-send >/dev/null 2>&1; then
+  notify_args=(--app-name "MarkyDeck" -g "󰄀" -u low -t 5000 --transient -p)
+  [[ -n "$prev_nid" ]] && notify_args+=(-r "$prev_nid")
+  new_nid=$(omarchy-notification-send "${notify_args[@]}" \
+    "Screenshot Saved" "$(basename "$file") (also ~/Screenshots/latest.png)" 2>/dev/null || true)
+  [[ "$new_nid" =~ ^[0-9]+$ ]] && printf '%s\n' "$new_nid" >"$nid_file"
+elif command -v notify-send >/dev/null 2>&1; then
+  notify_args=(-a "MarkyDeck" -u low -t 5000 -h boolean:transient:true -p)
+  [[ -n "$prev_nid" ]] && notify_args+=(-r "$prev_nid")
+  new_nid=$(notify-send "${notify_args[@]}" \
+    "Screenshot Saved" "$(basename "$file") (also ~/Screenshots/latest.png)" 2>/dev/null || true)
+  [[ "$new_nid" =~ ^[0-9]+$ ]] && printf '%s\n' "$new_nid" >"$nid_file"
 fi
 printf '%s\n' "$file"

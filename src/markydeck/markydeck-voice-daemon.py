@@ -12,10 +12,12 @@ so Omarchy's native top-bar dictation indicator lights up automatically.
 """
 import os
 import pathlib
+import shutil
 import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import wave
 
@@ -54,24 +56,61 @@ def set_voxtype_state(state: str) -> None:
         pass
 
 
-def notify(title: str, body: str = "", urgency: str = "low", timeout_ms: int = 1800) -> None:
-    try:
-        subprocess.Popen(
-            [
-                "notify-send",
-                "-a", "MarkyDeck Voice",
-                "-u", urgency,
-                "-t", str(timeout_ms),
-                "-h", "string:x-canonical-private-synchronous:markydeck-voice",
-                title,
-                body,
-            ],
-            env=wayland_env(),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    except Exception:
-        pass
+_notify_lock = threading.Lock()
+_notify_id = 0
+
+
+def _send_notify(title: str, body: str, urgency: str, timeout_ms: int) -> None:
+    global _notify_id
+    with _notify_lock:
+        try:
+            omarchy_notify = shutil.which("omarchy-notification-send")
+            if omarchy_notify:
+                cmd = [
+                    omarchy_notify,
+                    "--app-name", "MarkyDeck Voice",
+                    "-g", "󰍬",
+                    "-u", urgency,
+                    "-t", str(timeout_ms),
+                    "--transient",
+                    "-p",
+                ]
+                if _notify_id > 0:
+                    cmd.extend(["-r", str(_notify_id)])
+                cmd.extend([title, body])
+            else:
+                cmd = [
+                    "notify-send",
+                    "-a", "MarkyDeck Voice",
+                    "-u", urgency,
+                    "-t", str(timeout_ms),
+                    "-h", "boolean:transient:true",
+                    "-p",
+                ]
+                if _notify_id > 0:
+                    cmd.extend(["-r", str(_notify_id)])
+                cmd.extend([title, body])
+            res = subprocess.run(
+                cmd,
+                env=wayland_env(),
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            out = (res.stdout or "").strip().splitlines()
+            if out and out[-1].strip().isdigit():
+                _notify_id = int(out[-1].strip())
+        except Exception:
+            pass
+
+
+def notify(title: str, body: str = "", urgency: str = "low", timeout_ms: int = 5000) -> None:
+    threading.Thread(
+        target=_send_notify,
+        args=(title, body, urgency, timeout_ms),
+        daemon=True,
+    ).start()
 
 
 def main() -> int:
@@ -110,7 +149,7 @@ def main() -> int:
         rec_started = time.monotonic()
         set_voxtype_state("recording")
         label = "Listening (LATCHED — press ☰ to stop)" if mode == "latch" else "Listening (release ☰ to type)"
-        notify("Voice Input", label, timeout_ms=30000)
+        notify("Voice Input", label, timeout_ms=15000 if mode == "latch" else 10000)
 
     def stop_and_transcribe() -> None:
         nonlocal rec_proc
