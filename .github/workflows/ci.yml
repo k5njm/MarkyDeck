@@ -286,7 +286,7 @@ jobs:
           # with ENOSPC. 45 GiB is Docker (~20) + host scratch (~19) + slack,
           # from the measured sizes quoted at the top of this file.
           need_kib=$(( 45 * 1024 * 1024 ))
-          have_kib=$(df -P --output=avail /mnt | tail -n1 | tr -d ' ')
+          have_kib=$(df --output=avail /mnt | tail -n1 | tr -d ' ')
           if (( have_kib < need_kib )); then
             echo "/mnt has $(( have_kib / 1024 / 1024 )) GiB free; this build needs ~45 GiB." >&2
             echo "A hosted runner may simply be too small for it — see the DISK note" >&2
