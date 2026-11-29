@@ -30,8 +30,13 @@ cat <<'\''EOF'\''
     ☰ (Start) Triple-tap    Toggle hands-free latched dictation
 
   BACK PADDLES
+    L4 (upper left)         Zoom / Maximize active window
+    L5 (lower left)         Cycle focus to next window
     R4 (upper right)        Screenshot -> ~/Screenshots/latest.png
     R5 (lower right)        Toggle this Cheat Sheet
+
+  WORKSPACES (STEAM + Right Stick ↔)
+    WS 1: Herdr / Terminal  WS 2: Zulip  WS 3: Firefox  WS 4: VSCodium
 
   APPS & WINDOWS (Desktop Mode)
     STEAM (tap)             Apps Menu
