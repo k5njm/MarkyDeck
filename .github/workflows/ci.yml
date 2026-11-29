@@ -451,15 +451,13 @@ jobs:
           set -euo pipefail
           iso=$(sed -n 's/^\[iso-build\] build complete: //p' "$ISO_BUILD_LOG")
           [[ -n $iso && -f $iso ]] || { echo "could not locate the built ISO from the log" >&2; exit 1; }
-          iso_name=$(basename -- "$iso")
+          short_sha=${GITHUB_SHA:0:7}
+          iso_name="pizzarchy-$(date -u +%Y.%m.%d)-${short_sha}-x86_64.iso"
           stage=/mnt/omarchy-deck-iso-build/release-parts
           rm -rf "$stage"
           mkdir -p "$stage"
           split -b 1900M -d -a 2 "$iso" "$stage/${iso_name}.part"
-          (
-            cd "$(dirname -- "$iso")"
-            sha256sum "$iso_name"
-          ) > "$stage/${iso_name}.sha256"
+          printf '%s  %s\n' "$(sha256sum "$iso" | awk '{print $1}')" "$iso_name" > "$stage/${iso_name}.sha256"
           (
             cd "$stage"
             sha256sum "${iso_name}.part"* >> "${iso_name}.sha256"
