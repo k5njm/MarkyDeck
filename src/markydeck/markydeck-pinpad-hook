@@ -5,7 +5,7 @@ build() {
     # Ensure touchscreen (FTS3528 / hid-multitouch over I2C) & controller drivers
     # are available in the initramfs alongside early KMS.
     local mod
-    for mod in i2c-designware-core i2c-designware-platform i2c-hid i2c-hid-acpi hid-multitouch hid-steam tpm_crb; do
+    for mod in i2c-designware-core i2c-designware-platform i2c-hid i2c-hid-acpi hid-multitouch hid-steam evdev tpm_crb; do
         add_module "${mod}?"
     done
 
@@ -17,7 +17,7 @@ build() {
 
     if [[ -f /usr/lib/systemd/system/markydeck-pinpad.service ]]; then
         add_file /usr/lib/systemd/system/markydeck-pinpad.service
-        add_symlink /usr/lib/systemd/system/cryptsetup-pre.target.wants/markydeck-pinpad.service \
+        add_symlink /usr/lib/systemd/system/sysinit.target.wants/markydeck-pinpad.service \
             /usr/lib/systemd/system/markydeck-pinpad.service
     fi
 }

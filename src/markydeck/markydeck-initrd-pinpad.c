@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include <linux/fb.h>
 #include <linux/input.h>
+#include <linux/kd.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -353,16 +354,40 @@ int main(int argc, char **argv) {
     }
     if (g_stop) return 0;
 
-    int fb_fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
-    if (fb_fd < 0) return 0;
+    /* Wait for the real DRM framebuffer (e.g. amdgpudrmfb) instead of the
+     * transient simpledrmdrmfb stub that gets torn down milliseconds later. */
+    int fb_fd = -1;
     struct fb_var_screeninfo vinfo;
     struct fb_fix_screeninfo finfo;
-    if (ioctl(fb_fd, FBIOGET_VSCREENINFO, &vinfo) < 0 ||
-        ioctl(fb_fd, FBIOGET_FSCREENINFO, &finfo) < 0 ||
-        vinfo.bits_per_pixel != 32) {
-        close(fb_fd);
+    memset(&vinfo, 0, sizeof(vinfo));
+    memset(&finfo, 0, sizeof(finfo));
+    for (int tries = 0; tries < 40 && !g_stop; tries++) {
+        int fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+        if (fd >= 0) {
+            if (ioctl(fd, FBIOGET_FSCREENINFO, &finfo) == 0 &&
+                ioctl(fd, FBIOGET_VSCREENINFO, &vinfo) == 0 &&
+                vinfo.bits_per_pixel == 32) {
+                /* Wait up to ~3s (24 tries) for simpledrm to hand off to amdgpu */
+                if (strstr(finfo.id, "simple") != NULL && tries < 24) {
+                    close(fd);
+                    usleep(125000);
+                    continue;
+                }
+                fb_fd = fd;
+                break;
+            }
+            close(fd);
+        }
+        usleep(125000);
+    }
+    if (fb_fd < 0) {
+        fprintf(stderr, "markydeck-pinpad: /dev/fb0 unavailable\n");
         return 0;
     }
+
+    /* Put tty1 in KD_GRAPHICS mode so fbcon does not paint over our PIN pad */
+    int tty_fd = open("/dev/tty1", O_RDWR | O_CLOEXEC);
+    if (tty_fd >= 0) ioctl(tty_fd, KDSETMODE, KD_GRAPHICS);
 
     Canvas c;
     memset(&c, 0, sizeof(c));
@@ -378,8 +403,20 @@ int main(int argc, char **argv) {
     c.h = c.rotated ? c.raw_w : c.raw_h;
     c.buf = calloc((size_t)(c.w * c.h), sizeof(uint32_t));
 
+    /* Give I2C multitouch / HID a brief moment if still probing */
     EvDev devs[MAX_EVDEVS];
-    int ndevs = open_evdevs(devs);
+    int ndevs = 0;
+    int touch_cnt = 0;
+    for (int tries = 0; tries < 10 && !g_stop; tries++) {
+        for (int i = 0; i < ndevs; i++) close(devs[i].fd);
+        ndevs = open_evdevs(devs);
+        touch_cnt = 0;
+        for (int i = 0; i < ndevs; i++) if (devs[i].is_touch) touch_cnt++;
+        if (touch_cnt > 0) break;
+        usleep(150000);
+    }
+    fprintf(stderr, "markydeck-pinpad: fb0=%s %dx%d (rotated=%d) evdevs=%d touch=%d\n",
+            finfo.id, c.raw_w, c.raw_h, (int)c.rotated, ndevs, touch_cnt);
     struct pollfd pfds[MAX_EVDEVS];
     for (int i = 0; i < ndevs; i++) { pfds[i].fd = devs[i].fd; pfds[i].events = POLLIN; }
 
@@ -400,6 +437,13 @@ int main(int argc, char **argv) {
         bool dirty = false;
         bool submit = false;
         for (int i = 0; i < ndevs; i++) {
+            if (pfds[i].fd < 0) continue;
+            if (pfds[i].revents & (POLLHUP | POLLERR | POLLNVAL)) {
+                close(devs[i].fd);
+                devs[i].fd = -1;
+                pfds[i].fd = -1;
+                continue;
+            }
             if (!(pfds[i].revents & POLLIN)) continue;
             struct input_event ie;
             while (read(devs[i].fd, &ie, sizeof(ie)) == (ssize_t)sizeof(ie)) {
@@ -463,7 +507,11 @@ int main(int argc, char **argv) {
         }
     }
 
-    for (int i = 0; i < ndevs; i++) close(devs[i].fd);
+    for (int i = 0; i < ndevs; i++) if (devs[i].fd >= 0) close(devs[i].fd);
+    if (tty_fd >= 0) {
+        ioctl(tty_fd, KDSETMODE, KD_TEXT);
+        close(tty_fd);
+    }
     munmap(c.fb_mem, c.fb_size);
     close(fb_fd);
     free(c.buf);

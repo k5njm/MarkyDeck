@@ -2,8 +2,8 @@
 Description=MarkyDeck Initramfs Touch PIN Pad for LUKS2/TPM2
 DefaultDependencies=no
 After=systemd-udevd.service
-Before=cryptsetup.target shutdown.target
-Conflicts=shutdown.target
+Before=initrd-switch-root.target shutdown.target
+Conflicts=initrd-switch-root.target shutdown.target
 
 [Service]
 Type=simple
@@ -13,4 +13,4 @@ StandardOutput=journal
 StandardError=journal
 
 [Install]
-WantedBy=cryptsetup-pre.target
+WantedBy=sysinit.target

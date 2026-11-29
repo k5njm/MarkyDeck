@@ -68,7 +68,7 @@ patch_limine_cmdline() {
     if grep -qE "cryptdevice=(UUID=${luks_uuid}|PARTUUID=${luks_partuuid:-__NONE__}):" "$limine_file"; then
       cp -a "$limine_file" "${limine_file}.markydeck.bak"
       sed -E -i \
-        "s|cryptdevice=(UUID=${luks_uuid}|PARTUUID=${luks_partuuid:-__NONE__}):([^[:space:]\"]+)(:[^[:space:]\"]*)?|rd.luks.name=${luks_uuid}=\2 rd.luks.options=${luks_uuid}=tpm2-device=auto|g" \
+        "s#cryptdevice=(UUID=${luks_uuid}|PARTUUID=${luks_partuuid:-__NONE__}):([^[:space:]\"]+)(:[^[:space:]\"]*)?#rd.luks.name=${luks_uuid}=\2 rd.luks.options=${luks_uuid}=tpm2-device=auto#g" \
         "$limine_file"
     fi
   done
