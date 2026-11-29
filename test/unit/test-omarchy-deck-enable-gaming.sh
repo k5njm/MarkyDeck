@@ -378,6 +378,9 @@ staged+=("$pizza_name" "${pizza_subs[@]}")
 for art in "$REPO_ROOT"/src/pizza-art/*.txt; do
   staged+=("pizza-art/${art##*/}")
 done
+for md in "$REPO_ROOT"/src/markydeck/*; do
+  [[ -f $md ]] && staged+=("markydeck/${md##*/}")
+done
 for f in "${staged[@]}"; do
   [[ -f $REPO_ROOT/src/$f ]] || fail "canonical src/$f missing -- cannot stage the session payload"
   cp "$REPO_ROOT/src/$f" "$pkg_src/${f##*/}"

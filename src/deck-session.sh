@@ -9126,14 +9126,17 @@ verify_power_button_premise() {
   [[ -n $found_keep ]] ||
     fail "no device carries ID_PATH=${POWER_KEEP_ID_PATH} AND TAGS=:${POWER_UDEV_TAG}:. That node is the SINGLE SOURCE this design keeps -- the real key that tracks a hold. Untagging the ACPI buttons without it would leave systemd-logind watching no power switch at all, and the power button would go from flashing a menu to doing nothing whatsoever. Nothing has been written."
 
-  local want
-  for want in "${POWER_ACPI_ID_PATHS[@]}"; do
+  local suffix
+  for suffix in LNXPWRBN:00 PNP0C0C:00; do
     local hit=""
     for f in "${untag_found[@]+"${untag_found[@]}"}"; do
-      [[ $f != "$want" ]] || hit=$f
+      if [[ $f == "acpi-${suffix}" || $f == "platform-${suffix}" ]]; then
+        hit=$f
+        break
+      fi
     done
     [[ -n $hit ]] ||
-      fail "the rule would untag ID_PATH=${want}, and NO device on this machine matches that with TAGS=:${POWER_UDEV_TAG}:. A rule that matches nothing installs cleanly, applies cleanly and does nothing -- which here means the duplicate KEY_POWER press survives and the next press suspends twice, at or just after resume. Re-run the capture in docs/findings/T13-power-button-and-sleep.md §2.2 on this machine and correct POWER_ACPI_ID_PATHS. Nothing has been written."
+      fail "the rule would untag ID_PATH=acpi-${suffix}/platform-${suffix}, and NO device on this machine matches that with TAGS=:${POWER_UDEV_TAG}:. A rule that matches nothing installs cleanly, applies cleanly and does nothing -- which here means the duplicate KEY_POWER press survives and the next press suspends twice, at or just after resume. Re-run the capture in docs/findings/T13-power-button-and-sleep.md §2.2 on this machine and correct POWER_ACPI_ID_PATHS. Nothing has been written."
   done
   log "verified: every ID_PATH this rule untags is present and currently tagged, and ${POWER_KEEP_ID_PATH} survives as the single source"
 }

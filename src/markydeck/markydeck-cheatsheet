@@ -12,8 +12,7 @@ if [[ -z ${WAYLAND_DISPLAY:-} ]]; then
   export WAYLAND_DISPLAY
 fi
 
-if hyprctl clients -j 2>/dev/null | jq -e '.[] | select(.class == "markydeck-cheatsheet")' >/dev/null 2>&1; then
-  hyprctl dispatch closewindow class:markydeck-cheatsheet >/dev/null 2>&1
+if pkill -f 'foot --app-id=markydeck-cheatsheet' >/dev/null 2>&1; then
   exit 0
 fi
 

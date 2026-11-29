@@ -466,11 +466,13 @@ for src_entry in $(field source); do
   if [[ -f "$PKG_DIR/$src_entry" ]]; then
     cp "$PKG_DIR/$src_entry" "$pkg_src/$src_entry"
   elif [[ " ${SESSION_PAYLOAD_FILES[*]} " == *" $src_entry "* ]] &&
-       { [[ -f "$REPO_ROOT/src/$src_entry" ]] || [[ -f "$REPO_ROOT/src/pizza-art/$src_entry" ]]; }; then
+       { [[ -f "$REPO_ROOT/src/$src_entry" ]] || [[ -f "$REPO_ROOT/src/pizza-art/$src_entry" ]] || [[ -f "$REPO_ROOT/src/markydeck/$src_entry" ]]; }; then
     if [[ -f "$REPO_ROOT/src/$src_entry" ]]; then
       cp "$REPO_ROOT/src/$src_entry" "$pkg_src/$src_entry"
-    else
+    elif [[ -f "$REPO_ROOT/src/pizza-art/$src_entry" ]]; then
       cp "$REPO_ROOT/src/pizza-art/$src_entry" "$pkg_src/$src_entry"
+    else
+      cp "$REPO_ROOT/src/markydeck/$src_entry" "$pkg_src/$src_entry"
     fi
   else
     fail "source=('$src_entry') is supplied by the recipe or canonical session staging" \
@@ -617,6 +619,12 @@ count "package() installs exactly ${#expected_list[@]} enumerated paths: T12 sea
    -x "$pkg_dst/usr/share/omarchy-deck/deck-session.sh" ]] ||
   fail "C6 opt-in and installed session script are executable"
 for f in "${SESSION_PAYLOAD_FILES[@]}"; do
+  if [[ -f "$REPO_ROOT/src/markydeck/$f" ]]; then
+    dst_name=${f%.py}
+    cmp -s "$REPO_ROOT/src/markydeck/$f" "$pkg_dst/usr/local/bin/$dst_name" ||
+      fail "the installed MarkyDeck tool $dst_name matches canonical src/markydeck/$f byte-for-byte"
+    continue
+  fi
   canonical="$REPO_ROOT/src/$f"
   [[ -f $canonical ]] || canonical="$REPO_ROOT/src/pizza-art/$f"
   cmp -s "$canonical" "$pkg_dst/usr/share/omarchy-deck/$f" ||
