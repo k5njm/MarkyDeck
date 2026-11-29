@@ -377,17 +377,24 @@ done
 # how systemd masks a unit, and /dev/null is a device, not a destination --
 # logging it would fail every mask case on a path the Deck really uses.
 printf '%s\n' "${argv[*]}" >>"$RESOLVED_LOG"
-# `tee -a <file>` with stdin: fake-sudo must perform the append itself, because
-# exec'ing the real tee would write the developer's filesystem. Only -a mode is
-# emulated; anything else refuses loudly.
+# `tee [-a] <file>` with stdin: fake-sudo must perform the write itself, because
+# exec'ing the real tee would write the developer's filesystem.
 if [[ $cmd == tee ]]; then
   append=""
+  tee_append=0
   for a in "${argv[@]}"; do
-    [[ $a == -a ]] && continue
+    if [[ $a == -a ]]; then
+      tee_append=1
+      continue
+    fi
     [[ $a == "$FAKE_ROOT"/* ]] && append=$a
   done
   [[ -n $append ]] || refuse "tee with no fake-root destination: ${argv[*]}"
-  cat >>"$append"
+  if (( tee_append )); then
+    cat >>"$append"
+  else
+    cat >"$append"
+  fi
   exit 0
 fi
 exec "${argv[@]}"

@@ -408,7 +408,7 @@ while IFS= read -r -d ':' dir; do
     [[ $name == docker ]] && continue
     [[ -e "$NO_DOCKER_PATH/$name" ]] && continue
     ln -s "$entry" "$NO_DOCKER_PATH/$name" 2>/dev/null || true
-  done < <(find "$dir" -maxdepth 1 -type f -print0 2>/dev/null)
+  done < <(find "$dir" -maxdepth 1 \( -type f -o -type l \) -print0 2>/dev/null)
 done <<<"$PATH:"
 [[ ! -e "$NO_DOCKER_PATH/docker" ]] || fail "no-docker PATH fixture accidentally contains docker"
 linked=$(find "$NO_DOCKER_PATH" -maxdepth 1 | wc -l)
