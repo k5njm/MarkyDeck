@@ -2,24 +2,24 @@
   <img src="docs/images/logo.png" width="128" height="128" alt="Pizzarchy logo">
 </p>
 
-<h1 align="center">Pizzarchy</h1>
+<h1 align="center">MarkyDeck</h1>
 
-> **Fork changelog (`k5njm/Pizzarchy` — departures from `villenull/Pizzarchy`):**
-> - **Steam Deck LCD (`Jupiter`) installer support:** Widened the installer wipe gates (`omarchy-deck-early`, `deck-form.sh`) to accept both `Galileo` (OLED) and `Jupiter` (LCD) Valve hardware while continuing to block non-Deck machines and USB drives. *(Power-button sleep/wake `ID_PATH` rules in `deck-session.sh` remain OLED-scoped until captured on LCD hardware.)*
-> - **Interactive & microSD install fix (upstream PR #14):** Gated the cidata-only check in `deck-install-invocation.patch` on `OMARCHY_UI_INTERACTIVE=no` (instead of unset `OMARCHY_DECK_CIDATA_EARLY`, which previously broke all interactive installs) and added persistent pre-install logging to `/var/log/omarchy-deck-{early,form}.log`.
-> - **Gaming Mode update protection (upstream Issue #16):** Ensured `IgnorePkg = gamescope` under `[options]` in `/etc/pacman.conf` and `10-valve-repos.hook` so `omarchy-update` (`pacman -Syu`) and `omarchy refresh pacman` (`pacman -Syyuu`) do not replace Valve's `jupiter-staging/gamescope` with Arch's bare `extra/gamescope`.
-> - **Hosted GitHub Actions CI & fast ISO releases:** Switched `iso-build` to `ubuntu-latest`, fixed the `df` check and `test-iso-build.sh` symlinked-coreutils handling, parallelized `shellcheck` and bash unit tests (~2x faster), added split-part GitHub Release publishing (`publish_release`, commit-SHA ISO naming) for Fastly CDN downloads, and enabled biweekly scheduled builds (1st & 15th) to catch upstream drift.
+<p align="center">
+  <strong>Omarchy (Arch + Hyprland) + Valve Gaming Mode for Steam Deck (LCD &amp; OLED).</strong><br>
+  Forked from <a href="https://github.com/villenull/Pizzarchy">villenull/Pizzarchy</a> — full credit to <code>villenull</code> and the <a href="https://omarchy.org">Omarchy</a> team.
+</p>
+
+> **MarkyDeck changelog (`k5njm/MarkyDeck` — departures from `villenull/Pizzarchy`):**
+> - **Steam Deck LCD (`Jupiter`) + OLED (`Galileo`) support:** Widened installer wipe gates (`omarchy-deck-early`, `deck-form.sh`) to accept both `Galileo` (OLED) and `Jupiter` (LCD) Valve hardware while continuing to block non-Deck machines and USB drives.
 > - **Real-hardware & rolling-Arch fixes:** Aligned early-stage `root_size` down to a 1 MiB boundary in `omarchy-deck-early` (fixing `Partition is misaligned` on real NVMe/SD drives) and updated `00-root-image-pr145.patch` for newer `archinstall` (`sanity_check` without `offline=True`, `_prepare_fs_type(fs_type)`).
+> - **Interactive & microSD install fix (upstream PR #14):** Gated the cidata-only check in `deck-install-invocation.patch` on `OMARCHY_UI_INTERACTIVE=no` and added persistent pre-install logging to `/var/log/omarchy-deck-{early,form}.log`.
+> - **Gaming Mode update protection (upstream Issue #16):** Ensured `IgnorePkg = gamescope` under `[options]` in `/etc/pacman.conf` and `10-valve-repos.hook` so `omarchy-update` (`pacman -Syu`) and `omarchy refresh pacman` (`pacman -Syyuu`) do not replace Valve's `jupiter-staging/gamescope` with Arch's bare `extra/gamescope`.
+> - **Hosted GitHub Actions CI & fast ISO releases:** Switched `iso-build` to `ubuntu-latest`, parallelized `shellcheck` and bash unit tests (~2x faster), added split-part GitHub Release publishing (`markydeck-<date>-<sha>-x86_64.iso` via Fastly CDN), and enabled biweekly scheduled builds (1st & 15th).
 > - **Handheld installer UX:** Wi-Fi passphrase entry is visible in plaintext, **Install Omarchy pre-installs** and **Install Steam** default to **Yes**, and the early-install failure menu includes a controller-accessible **View log** option for `/var/log/omarchy-deck-early.log`.
 
 <p align="center">
-  <strong>One bootable USB puts Omarchy on your Steam Deck.</strong><br>
-  No keyboard, no mouse — the whole install runs on the Deck's buttons and trackpads.
-</p>
-
-<p align="center">
-  <a href="https://github.com/villenull/Pizzarchy/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/villenull/Pizzarchy?label=release&color=B45309"></a>
-  <img alt="Steam Deck OLED" src="https://img.shields.io/badge/Steam%20Deck-OLED-1A9FFF?logo=steamdeck&logoColor=white">
+  <a href="https://github.com/k5njm/MarkyDeck/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/k5njm/MarkyDeck?include_prereleases&label=release&color=B45309"></a>
+  <img alt="Steam Deck LCD + OLED" src="https://img.shields.io/badge/Steam%20Deck-LCD%20%2B%20OLED-1A9FFF?logo=steamdeck&logoColor=white">
   <img alt="Controller-only install" src="https://img.shields.io/badge/install-controller%20only-17A673">
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-2EA44F"></a>
 </p>
