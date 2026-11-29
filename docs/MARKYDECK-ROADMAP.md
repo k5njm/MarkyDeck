@@ -82,5 +82,7 @@ Zero-ISO-rebuild, agent-friendly installation inspired by Raspberry Pi Imager + 
    - Fast deterministic matcher first (sub-50ms) with optional local-LLM fallback for fuzzy/natural-language commands, plus a brief toast confirmation of the executed action.
 3. **Game-style Radial / Command Palette (Desktop Mode)**
    - Thumbstick/touch radial menu for 1-tap common actions (new terminal, split pane, screenshot, voice latch, switch workspace, return to Gaming Mode) without ever needing the OSK.
-4. **CI / Upstream Pinning**
+4. **Android-Style Touchscreen Text Selection & Copy/Paste**
+   - Long-press word selection, draggable selection handles, and a floating touch Copy / Paste / Clipboard-history (`omarchy.clipboard`) action pill across terminals and Wayland apps so selecting and copying text on the touchscreen feels native like Android/iOS.
+5. **CI / Upstream Pinning**
    - Optional Arch Linux Archive (`archive.archlinux.org/repos/YYYY/MM/DD`) 14-day delay pin for supply-chain stability alongside biweekly automated builds.
