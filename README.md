@@ -4,6 +4,12 @@
 
 <h1 align="center">Pizzarchy</h1>
 
+> **Fork changelog (`k5njm/Pizzarchy` — departures from `villenull/Pizzarchy`):**
+> - **Steam Deck LCD (`Jupiter`) installer support:** Widened the installer wipe gates (`omarchy-deck-early`, `deck-form.sh`) to accept both `Galileo` (OLED) and `Jupiter` (LCD) Valve hardware while continuing to block non-Deck machines and USB drives. *(Power-button sleep/wake `ID_PATH` rules in `deck-session.sh` remain OLED-scoped until captured on LCD hardware.)*
+> - **Interactive & microSD install fix (upstream PR #14):** Gated the cidata-only check in `deck-install-invocation.patch` on `OMARCHY_UI_INTERACTIVE=no` (instead of unset `OMARCHY_DECK_CIDATA_EARLY`, which previously broke all interactive installs) and added persistent pre-install logging to `/var/log/omarchy-deck-{early,form}.log`.
+> - **Gaming Mode update protection (upstream Issue #16):** Ensured `IgnorePkg = gamescope` under `[options]` in `/etc/pacman.conf` and `10-valve-repos.hook` so `omarchy-update` (`pacman -Syu`) and `omarchy refresh pacman` (`pacman -Syyuu`) do not replace Valve's `jupiter-staging/gamescope` with Arch's bare `extra/gamescope`.
+> - **Hosted GitHub Actions CI & fast ISO releases:** Switched `iso-build` to `ubuntu-latest`, fixed the `df` check and `test-iso-build.sh` symlinked-coreutils handling, parallelized `shellcheck` and bash unit tests (~2x faster), and added split-part GitHub Release publishing (`publish_release`) for Fastly CDN downloads.
+
 <p align="center">
   <strong>One bootable USB puts Omarchy on your Steam Deck.</strong><br>
   No keyboard, no mouse — the whole install runs on the Deck's buttons and trackpads.

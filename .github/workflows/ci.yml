@@ -94,7 +94,11 @@ on:
         type: boolean
         default: false
       upload_iso:
-        description: "Also upload the ~6 GB ISO as an artifact (storage quota!)."
+        description: "Also upload the ~6 GB ISO as an Actions artifact (slower download)."
+        type: boolean
+        default: false
+      publish_release:
+        description: "Publish split ISO parts to a GitHub Release (Fastly CDN, fast download). Tags do this automatically."
         type: boolean
         default: false
       install_test:
@@ -244,6 +248,8 @@ jobs:
     if: "startsWith(github.ref, 'refs/tags/') || github.event.inputs.build_iso == 'true'"
     needs: lint-and-unit-test
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     # The dev-machine build is ~40 min on 16 threads with a warm cache. Two
     # vCPUs and a cold everything is the case here; 5 h leaves the GitHub 6 h
     # job cap as the backstop rather than this number.
@@ -432,6 +438,65 @@ jobs:
           path: /mnt/omarchy-deck-iso-build/release/*.iso
           if-no-files-found: error
           compression-level: 0
+
+      # Fast CDN distribution: GitHub Release assets are served via Fastly CDN
+      # (30-60 MB/s) instead of Actions' throttled Azure blob endpoint, and have
+      # no 90-day artifact retention expiry. Split into 1900 MiB parts to stay
+      # under GitHub's 2 GiB per-asset limit.
+      - name: Publish GitHub Release (split ISO parts)
+        if: "startsWith(github.ref, 'refs/tags/') || github.event.inputs.publish_release == 'true'"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          iso=$(sed -n 's/^\[iso-build\] build complete: //p' "$ISO_BUILD_LOG")
+          [[ -n $iso && -f $iso ]] || { echo "could not locate the built ISO from the log" >&2; exit 1; }
+          iso_name=$(basename -- "$iso")
+          stage=/mnt/omarchy-deck-iso-build/release-parts
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          split -b 1900M -d -a 2 "$iso" "$stage/${iso_name}.part"
+          (
+            cd "$(dirname -- "$iso")"
+            sha256sum "$iso_name"
+          ) > "$stage/${iso_name}.sha256"
+          (
+            cd "$stage"
+            sha256sum "${iso_name}.part"* >> "${iso_name}.sha256"
+          )
+          cp iso-manifest.txt "$stage/iso-manifest.txt"
+
+          if [[ ${GITHUB_REF:-} == refs/tags/* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
+            rel_flags=()
+          else
+            tag="build-$(date -u +%Y%m%d)-${GITHUB_SHA:0:7}"
+            rel_flags=(--prerelease)
+          fi
+
+          notes="$stage/release-notes.md"
+          {
+            echo "Built from \`${GITHUB_SHA}\` (workflow run ${GITHUB_RUN_ID})."
+            echo ""
+            echo "### Reassemble and verify"
+            echo '```bash'
+            echo "cat ${iso_name}.part* > ${iso_name}"
+            echo "sha256sum -c ${iso_name}.sha256 --ignore-missing"
+            echo '```'
+            echo ""
+            echo "### Manifest"
+            echo '```'
+            cat iso-manifest.txt
+            echo '```'
+          } > "$notes"
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$stage/${iso_name}.part"* "$stage/${iso_name}.sha256" "$stage/iso-manifest.txt" --clobber
+          else
+            gh release create "$tag" \
+              "$stage/${iso_name}.part"* "$stage/${iso_name}.sha256" "$stage/iso-manifest.txt" \
+              --title "$tag" --notes-file "$notes" "${rel_flags[@]}"
+          fi
 
       # OFF by default — see "Where the install test went" at the top. Left in
       # place, and in this job, because when a KVM runner exists this is the
