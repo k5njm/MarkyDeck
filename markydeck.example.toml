@@ -1,0 +1,65 @@
+# MarkyDeck Autonomous Provisioning Config (markydeck.example.toml)
+#
+# Drop a rendered `markydeck.toml` onto the root of your Ventoy partition
+# (right beside `markydeck-*.iso`) or onto a volume labeled `CIDATA` / `MARKYDECK`.
+# Boot the ISO and the installer will load it automatically with zero prompts.
+#
+# NEVER commit plaintext secrets into a public repo! Keep your personal template
+# in a private repo (e.g., `markydeck-config`) and render secrets from 1Password
+# (`op read`) onto `/Volumes/Ventoy/markydeck.toml` right before flashing.
+
+[identity]
+username = "nick"
+# Supply EITHER `password_hash` (preferred: `openssl passwd -6`) OR `password`.
+password_hash = "$6$replace-with-openssl-passwd-6-hash"
+# password = ""
+full_name = "Nick"
+email = "nick@example.com"
+hostname = "markydeck"
+timezone = "America/Chicago"
+keymap = "us"
+locale = "en_US.UTF-8"
+
+[disk]
+# "nvme" (internal Steam Deck SSD), "microsd" (/dev/mmcblk0), or an explicit
+# block device path such as "/dev/nvme0n1".
+target = "nvme"
+
+[network]
+# Optional: pre-seeds /var/lib/iwd/<ssid>.psk in both the live ISO and target
+# system so Wi-Fi connects automatically for Steam Gaming Mode & Tailscale.
+wifi_ssid = "YourHomeWiFi"
+wifi_psk = ""
+
+[access]
+enable_ssh = true
+ssh_authorized_keys = [
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIReplaceWithYourPublicKey nick@workstation",
+]
+# Optional reusable or one-shot Tailscale auth key (e.g. pre-tagged `tag:markydeck`).
+tailscale_authkey = ""
+tailscale_ssh = true
+
+[security]
+# LUKS2 full-disk encryption (Phase 3 pairs this with TPM2 + touch PIN pad).
+# Set `luks_enabled = false` for an unencrypted install.
+luks_enabled = true
+# Long recovery passphrase (used to unlock LUKS; store in 1Password).
+luks_passphrase = ""
+# Optional numeric PIN for TPM2 auto-enrollment (Phase 3).
+luks_tpm2_pin = ""
+
+[markydeck]
+# Include Omarchy's default pre-installed apps.
+preinstalls = true
+# Install Steam + Gamescope Gaming Mode (requires network during install).
+gaming = true
+# Automatically mount microSD at /run/media/mmcblk0p1 and register Steam library.
+microsd_automount = true
+# Pre-enable MarkyDeck offline Parakeet v3 voice input on Start (☰).
+voice_enabled = true
+# Default AI coding agent for Omarchy (`agy`, `pi`, `grok`, `claude`, etc.).
+default_agent = "agy"
+# Curated app bundles to install via `markydeck-apps`:
+# available: "ai-agents", "dev", "comms", "browsers"
+bundles = ["ai-agents", "dev", "comms", "browsers"]

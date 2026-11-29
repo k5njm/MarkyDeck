@@ -1,0 +1,349 @@
+#!/usr/bin/env python3
+"""Translate markydeck.toml into native Omarchy/MarkyDeck CIDATA install files.
+
+Reads a single human-readable TOML file (typically from the Ventoy ExFAT
+partition or a CIDATA/MARKYDECK volume) and emits the exact files consumed by
+`omarchy-iso-install` and `omarchy-deck-early`:
+
+  - user_configuration.json
+  - user_credentials.json
+  - user_full_name.txt
+  - user_email_address.txt
+  - user_encrypt_installation.txt
+  - preinstalls  ("yes" | "no")
+  - gaming       ("yes" | "no")
+  - authorized_keys            (optional)
+  - tailscale_authkey          (optional)
+  - markydeck-postinstall.json (MarkyDeck extras for first-boot / late stage)
+  - <iwd-dir>/<ssid>.psk       (optional, mode 0600)
+
+Uses Python 3.11+ stdlib (`tomllib`) with zero external dependencies.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import stat
+import subprocess
+import sys
+import tomllib
+import uuid
+
+MIB = 1024 * 1024
+BOOT_START = MIB
+BOOT_SIZE = 2 * 1024 * MIB  # 2 GiB fixed ESP
+ROOT_START = BOOT_START + BOOT_SIZE
+
+
+def fail(msg: str) -> None:
+    print(f"markydeck-toml-apply: ERROR: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def resolve_disk(target: str) -> str:
+    t = target.strip()
+    if not t:
+        fail("disk.target is empty")
+    if t.startswith("/dev/"):
+        return t
+    if t == "nvme":
+        for cand in ("/dev/nvme0n1", "/dev/nvme1n1"):
+            if os.path.exists(cand):
+                return cand
+        return "/dev/nvme0n1"
+    if t == "microsd":
+        return "/dev/mmcblk0"
+    fail(f"unsupported disk.target '{t}' (expected 'nvme', 'microsd', or '/dev/...')")
+    return ""
+
+
+def probe_disk_bytes(device: str, override_bytes: int | None) -> int:
+    if override_bytes is not None:
+        return override_bytes
+    # Try sysfs first (/sys/class/block/<name>/size is in 512-byte sectors)
+    dev_name = os.path.basename(device)
+    sysfs_size = pathlib.Path(f"/sys/class/block/{dev_name}/size")
+    if sysfs_size.is_file():
+        try:
+            sectors = int(sysfs_size.read_text().strip())
+            if sectors > 0:
+                return sectors * 512
+        except ValueError:
+            pass
+    # Fall back to blockdev --getsize64
+    res = subprocess.run(
+        ["blockdev", "--getsize64", device],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode == 0 and res.stdout.strip().isdigit():
+        return int(res.stdout.strip())
+    fail(f"unable to determine size in bytes of target disk {device}")
+    return 0
+
+
+def hash_password(plaintext: str) -> str:
+    res = subprocess.run(
+        ["openssl", "passwd", "-6", "-stdin"],
+        input=plaintext + "\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0 or not res.stdout.strip().startswith("$6$"):
+        fail(f"openssl passwd -6 failed: {res.stderr.strip()}")
+    return res.stdout.strip()
+
+
+def write_text(path: pathlib.Path, content: str, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    os.chmod(path, mode)
+
+
+def encode_iwd_ssid(ssid: str) -> str:
+    # iwd stores SSIDs with non-alphanumeric/dash/underscore/space chars as =<hex>.psk
+    if all(c.isalnum() or c in "-_ " for c in ssid) and not ssid.startswith("="):
+        return f"{ssid}.psk"
+    return "=" + ssid.encode("utf-8").hex() + ".psk"
+
+
+def apply_toml(
+    toml_path: pathlib.Path,
+    dest_dir: pathlib.Path,
+    iwd_dir: pathlib.Path | None,
+    disk_bytes_override: int | None = None,
+) -> None:
+    try:
+        raw = toml_path.read_bytes()
+        cfg = tomllib.loads(raw.decode("utf-8"))
+    except Exception as exc:
+        fail(f"failed to parse {toml_path}: {exc}")
+
+    identity = cfg.get("identity", {})
+    disk_cfg = cfg.get("disk", {})
+    network = cfg.get("network", {})
+    access = cfg.get("access", {})
+    security = cfg.get("security", {})
+    markydeck = cfg.get("markydeck", {})
+
+    username = str(identity.get("username", "")).strip()
+    if not username:
+        fail("identity.username is required")
+
+    hostname = str(identity.get("hostname", "markydeck")).strip() or "markydeck"
+    full_name = str(identity.get("full_name", username)).strip() or username
+    email = str(identity.get("email", "")).strip()
+    timezone = str(identity.get("timezone", "UTC")).strip() or "UTC"
+    keymap = str(identity.get("keymap", "us")).strip() or "us"
+    locale = str(identity.get("locale", "en_US.UTF-8")).strip() or "en_US.UTF-8"
+
+    password_hash = str(identity.get("password_hash", "")).strip()
+    password_plain = str(identity.get("password", ""))
+    if not password_hash:
+        if not password_plain:
+            fail("identity.password_hash or identity.password is required")
+        password_hash = hash_password(password_plain)
+
+    luks_enabled = bool(security.get("luks_enabled", False))
+    luks_passphrase = str(security.get("luks_passphrase", ""))
+    luks_tpm2_pin = str(security.get("luks_tpm2_pin", ""))
+    if luks_enabled and not luks_passphrase:
+        if password_plain:
+            luks_passphrase = password_plain
+        else:
+            fail("security.luks_passphrase (or identity.password) is required when security.luks_enabled = true")
+
+    device = resolve_disk(str(disk_cfg.get("target", "nvme")))
+    disk_bytes = probe_disk_bytes(device, disk_bytes_override)
+    # Round down to 1 MiB boundary (required for real 256 GB NVMe alignment).
+    disk_mib_aligned = (disk_bytes // MIB) * MIB
+    root_size = disk_mib_aligned - ROOT_START - MIB
+    if root_size <= 0:
+        fail(
+            f"target disk {device} ({disk_bytes} bytes) is too small for 2 GiB ESP + root"
+        )
+
+    boot_obj_id = str(uuid.uuid4())
+    root_obj_id = str(uuid.uuid4())
+
+    disk_config: dict = {
+        "config_type": "default_layout",
+        "device_modifications": [
+            {
+                "device": device,
+                "wipe": True,
+                "partitions": [
+                    {
+                        "obj_id": boot_obj_id,
+                        "btrfs": [],
+                        "dev_path": None,
+                        "flags": ["boot", "esp"],
+                        "fs_type": "fat32",
+                        "mount_options": [],
+                        "mountpoint": "/boot",
+                        "size": {"sector_size": {"unit": "B", "value": 512}, "unit": "B", "value": BOOT_SIZE},
+                        "start": {"sector_size": {"unit": "B", "value": 512}, "unit": "B", "value": BOOT_START},
+                        "status": "create",
+                        "type": "primary",
+                    },
+                    {
+                        "obj_id": root_obj_id,
+                        "btrfs": [
+                            {"mountpoint": "/", "name": "@"},
+                            {"mountpoint": "/home", "name": "@home"},
+                            {"mountpoint": "/var/log", "name": "@log"},
+                            {"mountpoint": "/var/cache/pacman/pkg", "name": "@pkg"},
+                        ],
+                        "dev_path": None,
+                        "flags": [],
+                        "fs_type": "btrfs",
+                        "mount_options": ["compress=zstd"],
+                        "mountpoint": None,
+                        "size": {"sector_size": {"unit": "B", "value": 512}, "unit": "B", "value": root_size},
+                        "start": {"sector_size": {"unit": "B", "value": 512}, "unit": "B", "value": ROOT_START},
+                        "status": "create",
+                        "type": "primary",
+                    },
+                ],
+            }
+        ],
+    }
+
+    if luks_enabled:
+        disk_config["disk_encryption"] = {
+            "encryption_type": "luks",
+            "lvm_volumes": [],
+            "iter_time": 2000,
+            "partitions": [root_obj_id],
+            "encryption_password": luks_passphrase,
+        }
+
+    user_config = {
+        "app_config": None,
+        "archinstall-language": "English",
+        "auth_config": {},
+        "audio_config": {"audio": "pipewire"},
+        "bootloader_config": {"bootloader": "Limine", "uki": False, "removable": False},
+        "custom_commands": [],
+        "omarchy_install": {
+            "mode": "full_disk",
+            "defer_provisioning": False,
+            "target_mount": "/mnt",
+            "boot": {
+                "esp_mount": "/boot",
+                "esp_path": "/EFI/limine",
+                "efi_binary": "limine_x64.efi",
+                "enable_fallback": True,
+            },
+            "storage": {"kernel": "linux-omarchy"},
+        },
+        "disk_config": disk_config,
+        "hostname": hostname,
+        "kernels": ["linux-omarchy"],
+        "network_config": {"type": "iso"},
+        "ntp": True,
+        "parallel_downloads": 8,
+        "script": None,
+        "services": [],
+        "swap": True,
+        "timezone": timezone,
+        "locale_config": {"kb_layout": keymap, "sys_enc": "UTF-8", "sys_lang": locale},
+        "mirror_config": {
+            "custom_repositories": [],
+            "mirror_regions": {},
+            "optional_repositories": [],
+            "custom_servers": [{"url": "https://mirror.omarchy.org/$repo/os/$arch"}],
+        },
+        "packages": ["base-devel", "git", "omarchy-keyring", "omarchy-settings", "omarchy"],
+        "profile_config": {"gfx_driver": None, "greeter": None, "profile": {}},
+        "version": "3.0.9",
+    }
+
+    user_creds: dict = {
+        "root_enc_password": password_hash,
+        "users": [
+            {
+                "enc_password": password_hash,
+                "groups": [],
+                "sudo": True,
+                "username": username,
+            }
+        ],
+    }
+    if luks_enabled:
+        user_creds["encryption_password"] = luks_passphrase
+
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    write_text(dest_dir / "user_configuration.json", json.dumps(user_config, indent=2) + "\n", 0o600)
+    write_text(dest_dir / "user_credentials.json", json.dumps(user_creds, indent=2) + "\n", 0o600)
+    write_text(dest_dir / "user_full_name.txt", full_name + "\n", 0o644)
+    write_text(dest_dir / "user_email_address.txt", email + "\n", 0o644)
+    write_text(dest_dir / "user_encrypt_installation.txt", ("true\n" if luks_enabled else "false\n"), 0o644)
+
+    preinstalls = bool(markydeck.get("preinstalls", True))
+    gaming = bool(markydeck.get("gaming", True))
+    write_text(dest_dir / "preinstalls", "yes\n" if preinstalls else "no\n", 0o644)
+    write_text(dest_dir / "gaming", "yes\n" if gaming else "no\n", 0o644)
+
+    ssh_keys = access.get("ssh_authorized_keys", [])
+    if isinstance(ssh_keys, list):
+        clean_keys = [str(k).strip() for k in ssh_keys if str(k).strip()]
+        if clean_keys:
+            write_text(dest_dir / "authorized_keys", "\n".join(clean_keys) + "\n", 0o600)
+
+    ts_authkey = str(access.get("tailscale_authkey", "")).strip()
+    if ts_authkey:
+        write_text(dest_dir / "tailscale_authkey", ts_authkey + "\n", 0o600)
+
+    wifi_ssid = str(network.get("wifi_ssid", "")).strip()
+    wifi_psk = str(network.get("wifi_psk", "")).strip()
+    if wifi_ssid and wifi_psk and iwd_dir is not None:
+        iwd_dir.mkdir(parents=True, exist_ok=True)
+        psk_file = iwd_dir / encode_iwd_ssid(wifi_ssid)
+        psk_content = f"[Security]\nPassphrase={wifi_psk}\n\n[Settings]\nAutoConnect=true\n"
+        write_text(psk_file, psk_content, 0o600)
+
+    postinstall = {
+        "username": username,
+        "hostname": hostname,
+        "enable_ssh": bool(access.get("enable_ssh", True)),
+        "tailscale_ssh": bool(access.get("tailscale_ssh", True)),
+        "luks_enabled": luks_enabled,
+        "luks_tpm2_pin_configured": bool(luks_tpm2_pin),
+        "microsd_automount": bool(markydeck.get("microsd_automount", True)),
+        "voice_enabled": bool(markydeck.get("voice_enabled", True)),
+        "default_agent": str(markydeck.get("default_agent", "")).strip(),
+        "bundles": [str(b).strip() for b in markydeck.get("bundles", []) if str(b).strip()],
+        "wifi_ssid": wifi_ssid,
+    }
+    write_text(dest_dir / "markydeck-postinstall.json", json.dumps(postinstall, indent=2) + "\n", 0o600)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Translate markydeck.toml into Omarchy CIDATA files")
+    parser.add_argument("toml_file", type=pathlib.Path, help="Path to markydeck.toml")
+    parser.add_argument("--dest", type=pathlib.Path, default=pathlib.Path("/root"), help="Destination directory")
+    parser.add_argument(
+        "--iwd-dir",
+        type=pathlib.Path,
+        default=pathlib.Path("/var/lib/iwd"),
+        help="Directory for seeded iwd Wi-Fi .psk profiles (pass 'none' to disable)",
+    )
+    parser.add_argument(
+        "--disk-bytes",
+        type=int,
+        default=None,
+        help="Override target disk size in bytes (for testing)",
+    )
+    args = parser.parse_args()
+    iwd = None if str(args.iwd_dir).lower() == "none" else args.iwd_dir
+    apply_toml(args.toml_file, args.dest, iwd, args.disk_bytes)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
