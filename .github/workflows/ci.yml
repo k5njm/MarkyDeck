@@ -216,15 +216,11 @@ jobs:
           trap 'rm -rf "$logdir"' EXIT
           jobs=$(nproc)
           echo "running ${#tests[@]} unit test suites across ${jobs} cores"
-          run_one() {
-            local f=$1 logdir=$2
-            local base=${f##*/}
-            local t0=$SECONDS rc=0
+          printf '%s\0' "${tests[@]}" | xargs -0 -P "$jobs" -I{} bash -c '
+            f=$1; logdir=$2; base=${f##*/}; t0=$SECONDS; rc=0
             DECK_FORM_LOG="$logdir/${base}.form.log" ./"$f" >"$logdir/${base}.log" 2>&1 || rc=$?
-            printf '%d %d %s\n' "$rc" "$((SECONDS - t0))" "$f" >"$logdir/${base}.result"
-          }
-          export -f run_one
-          printf '%s\0' "${tests[@]}" | xargs -0 -P "$jobs" -I{} bash -c 'run_one "$1" "$2"' _ {} "$logdir"
+            printf "%d %d %s\n" "$rc" "$((SECONDS - t0))" "$f" >"$logdir/${base}.result"
+          ' _ {} "$logdir"
           status=0
           for f in "${tests[@]}"; do
             base=${f##*/}
