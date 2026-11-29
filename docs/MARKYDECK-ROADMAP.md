@@ -73,6 +73,7 @@ Zero-ISO-rebuild, agent-friendly installation inspired by Raspberry Pi Imager + 
 
 1. **Replace `deck-form.sh` (`gum` bash wrapper) with a clean single-app TUI** (Go/Bubbletea or Python/Textual):
    - Persistent step breadcrumbs (`Drive → Wi-Fi → Options → Apps → Security → Account → Review → Install`).
+   - **Pre-Install Review & Confirm screen for `markydeck.toml`:** displays all loaded settings/defaults with credentials redacted (`LUKS2: enabled`, target disk, Wi-Fi SSID, Tailscale key loaded, Gaming Mode, bundles) and lets you inspect, edit, or confirm before wiping (with optional `auto_confirm = true` for headless installs).
    - Non-flickering live progress footer (phase, %, MB/s, ETA) + built-in scrollable log viewer.
    - Eliminates duplicate disk prompts and confusing masked confirmation screens.
 2. **OS-Level Voice Commands (Intent Router)**
