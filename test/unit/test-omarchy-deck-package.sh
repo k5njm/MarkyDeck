@@ -599,7 +599,11 @@ for f in "${T12_PATCH_FILES[@]}"; do
 done
 session_dests=()
 for f in "${SESSION_PAYLOAD_FILES[@]}"; do
-  session_dests+=("usr/share/omarchy-deck/$f")
+  if [[ -f "$REPO_ROOT/src/markydeck/$f" ]]; then
+    session_dests+=("usr/local/bin/${f%.py}")
+  else
+    session_dests+=("usr/share/omarchy-deck/$f")
+  fi
 done
 expected_list=("$PAYLOAD_PATH" "$LICENSE_PATH" "$STEP_APPLIER_REL" "$HOOK_DEST"
   "$UNIT_DEST" "$WANTS_DEST" "${patch_dests[@]}" "${session_dests[@]}"

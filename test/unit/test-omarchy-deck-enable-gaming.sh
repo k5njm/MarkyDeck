@@ -416,6 +416,15 @@ count "package() really installs an executable action and the launcher (executed
 # over the DERIVED set: every file deck-session.sh resolves beside itself must
 # be installed beside the packaged copy, or a stage dies on a live system.
 for f in "${staged[@]}"; do
+  if [[ $f == markydeck/* ]]; then
+    md_dst="$pkg_dst/usr/local/bin/${f#markydeck/}"
+    md_dst="${md_dst%.py}"
+    [[ -f $md_dst ]] \
+      || fail "package() does not install ${f##*/} to /usr/local/bin"
+    cmp -s "$REPO_ROOT/src/$f" "$md_dst" \
+      || fail "installed ${f##*/} differs from src/$f"
+    continue
+  fi
   [[ -f $pkg_dst/usr/share/omarchy-deck/${f##*/} ]] \
     || fail "package() does not install ${f##*/} beside deck-session.sh"
   cmp -s "$REPO_ROOT/src/$f" "$pkg_dst/usr/share/omarchy-deck/${f##*/}" \
