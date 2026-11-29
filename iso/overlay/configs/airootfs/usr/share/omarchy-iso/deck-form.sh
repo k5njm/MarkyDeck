@@ -227,6 +227,9 @@ abort() {
   echo
   gum style "You can retry later by running: ./.automated_script.sh"
   gum style --foreground 8 "Details: $(deck_form_log_path)"
+  # Guarded so shellcheck v0.11 does not mark `return 1` after callers'
+  # `abort` (where unit tests stub abort to return) as unreachable SC2317.
+  [[ ${DECK_FORM_ABORT_RETURN:-0} == 1 ]] && return 1
   exit 1
 }
 
