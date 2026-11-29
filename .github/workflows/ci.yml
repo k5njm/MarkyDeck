@@ -173,9 +173,9 @@ jobs:
         run: |
           mapfile -t files < <(git ls-files '*.sh')
           [[ ${#files[@]} -gt 0 ]] || { echo "no *.sh files found"; exit 1; }
-          echo "checking ${#files[@]} scripts"
+          echo "checking ${#files[@]} scripts across $(nproc) cores"
           # -x follows sourced libraries; .shellcheckrc sets source-path=SCRIPTDIR
-          shellcheck -x "${files[@]}"
+          printf '%s\0' "${files[@]}" | xargs -0 -P "$(nproc)" -n 4 shellcheck -x
 
       - name: python syntax check
         run: |
@@ -208,14 +208,36 @@ jobs:
 
       - name: Unit tests
         run: |
+          set -uo pipefail
           shopt -s nullglob
           tests=(test/unit/test-*.sh)
           [[ ${#tests[@]} -gt 0 ]] || { echo "no unit test suites found"; exit 1; }
+          logdir=$(mktemp -d)
+          trap 'rm -rf "$logdir"' EXIT
+          jobs=$(nproc)
+          echo "running ${#tests[@]} unit test suites across ${jobs} cores"
+          run_one() {
+            local f=$1 logdir=$2
+            local base=${f##*/}
+            local t0=$SECONDS rc=0
+            DECK_FORM_LOG="$logdir/${base}.form.log" ./"$f" >"$logdir/${base}.log" 2>&1 || rc=$?
+            printf '%d %d %s\n' "$rc" "$((SECONDS - t0))" "$f" >"$logdir/${base}.result"
+          }
+          export -f run_one
+          printf '%s\0' "${tests[@]}" | xargs -0 -P "$jobs" -I{} bash -c 'run_one "$1" "$2"' _ {} "$logdir"
           status=0
           for f in "${tests[@]}"; do
-            echo "::group::$f"
-            ./"$f" || status=1
-            echo "::endgroup::"
+            base=${f##*/}
+            read -r rc secs _ <"$logdir/${base}.result"
+            if (( rc == 0 )); then
+              printf 'PASS (%3ds) %s\n' "$secs" "$f"
+            else
+              printf 'FAIL (%3ds, rc=%d) %s\n' "$secs" "$rc" "$f"
+              echo "::group::FAILED $f"
+              cat "$logdir/${base}.log"
+              echo "::endgroup::"
+              status=1
+            fi
           done
           exit $status
 
@@ -260,11 +282,11 @@ jobs:
           df -h / /mnt
           echo "::endgroup::"
 
-          # The preinstalled toolchains nothing here uses. ~30 GB on a standard
-          # ubuntu-latest image; failures are ignored on purpose (an image that
-          # stops shipping one of these is not a reason to fail the build).
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
-            /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          # Only purge preinstalled toolchains (~2 min) if /mnt has under 60 GiB free.
+          if (( $(df --output=avail /mnt | tail -n1 | tr -d ' ') < 60 * 1024 * 1024 )); then
+            sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
+              /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          fi
 
           # Docker's data-root is where mkarchiso's work dir actually lands
           # (it is the container's writable layer, not a bind mount), so it has
