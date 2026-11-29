@@ -1251,7 +1251,7 @@ deck_form_preinstalls_screen() {
     "Install Omarchy pre-installs?" \
     "Yes: office, media and creative apps are ready on first boot." \
     "No: skip them now. (Can be installed later from the Omarchy desktop.)" \
-    no
+    yes
 }
 
 # deck_form_gaming_screen <result-var> -- the "Install Steam?" question.
@@ -1263,7 +1263,7 @@ deck_form_gaming_screen() {
     "Install Steam?" \
     "Yes: installs Steam and boots into Gaming Mode. (Requires Internet.)" \
     "No: desktop-only Omarchy. (Can be installed later from the Omarchy desktop.)" \
-    no
+    yes
 }
 
 # deck_form_run_choice_screens -- preinstalls then Gaming, with B-back.

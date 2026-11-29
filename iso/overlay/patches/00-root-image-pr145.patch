@@ -1553,7 +1553,7 @@ index c6a279b..b31824b 100644
 +        for part in mod.partitions:
 +            if part.fs_type is None:
 +                continue
-+            installer._prepare_fs_type(part.fs_type, part.mountpoint)
++            installer._prepare_fs_type(part.fs_type)
 +            if part in installer._disk_encryption.partitions:
 +                installer._prepare_encrypt()
 +
@@ -2223,7 +2223,7 @@ index 1ebd4ce..f73c48c 100644
  
      The phase sequence is the same for full-disk and protected installs. The
      JSON decides whether archinstall should create/mount a disk layout or use
-@@ -228,18 +435,26 @@ def arch_install_system(ctx: InstallContext) -> None:
+@@ -228,18 +435,25 @@ def arch_install_system(ctx: InstallContext) -> None:
  
      if not pre_mounted:
          info("› partitioning + formatting + encrypting")
@@ -2245,7 +2245,6 @@ index 1ebd4ce..f73c48c 100644
 -            skip_wkd=True,
 -        )
 +            installer.sanity_check(
-+                offline=True,
 +                skip_ntp=True,
 +                skip_wkd=True,
 +            )
