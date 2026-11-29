@@ -111,9 +111,10 @@ for f in "${TRACKED[@]}"; do in_scope "$f" && SCOPE+=("$f"); done
 
 # The files this suite exists to protect must actually be in scope. If one is
 # renamed, the scan silently stops covering it and everything still passes.
+scope_lines=$(printf '%s\n' "${SCOPE[@]}")
 for must in docs/RECOVERY.md src/deck-session.sh docs/tasks/P2.9-deck-session-runbook.md \
             docs/tasks/T5-fork-plan.md; do
-  printf '%s\n' "${SCOPE[@]}" | grep -qxF "$must" ||
+  grep -qxF "$must" <<<"$scope_lines" ||
     fail "the files this suite exists to protect are in scope" \
       "${must} is not in the scan set -- it was renamed, deleted, or newly
 excluded. Update this suite rather than letting its coverage lapse silently."
