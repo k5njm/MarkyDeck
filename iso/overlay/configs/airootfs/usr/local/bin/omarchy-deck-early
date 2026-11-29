@@ -43,8 +43,7 @@ usage() {
 }
 
 deck_early_log() {
-  printf '[%s] %s\n' "$DECK_EARLY_PROG" "$*" >>"$DECK_EARLY_LOG" ||
-    { echo "$DECK_EARLY_PROG: cannot append to $DECK_EARLY_LOG" >&2; return 1; }
+  { printf '[%s] %s\n' "$DECK_EARLY_PROG" "$*" >>"$DECK_EARLY_LOG"; } 2>/dev/null || true
 }
 
 deck_early_status_word() {
@@ -78,7 +77,9 @@ deck_early_require_oled() {
   if [[ $product == Galileo && $vendor == *Valve* ]]; then
     return 0
   fi
-  echo "$DECK_EARLY_PROG: refusing to wipe on unverified hardware (product='${product:-unreadable}', vendor='${vendor:-unreadable}'): OLED Steam Deck (Galileo/Valve) with internal SSD or microSD only" >&2
+  local msg="refusing to wipe on unverified hardware (product='${product:-unreadable}', vendor='${vendor:-unreadable}'): OLED Steam Deck (Galileo/Valve) with internal SSD or microSD only"
+  echo "$DECK_EARLY_PROG: $msg" >&2
+  deck_early_log "$msg"
   return 2
 }
 
@@ -93,8 +94,10 @@ deck_early_require_target_disk() {
   local base=${disk#/dev/}
   local row
   row=$("$lsblk_bin" -dpno NAME,TYPE,RM,TRAN "$disk" 2>/dev/null | head -n 1 || true)
+  deck_early_log "require_target_disk '$disk': lsblk row='$row'"
   if [[ -z $row ]]; then
     echo "$DECK_EARLY_PROG: refusing '$disk': not visible to lsblk as a disk" >&2
+    deck_early_log "refusing '$disk': lsblk returned no row for it"
     return 2
   fi
   local _discard="" type="" rm="" tran=""
@@ -102,10 +105,12 @@ deck_early_require_target_disk() {
   if [[ $disk =~ ^/dev/mmcblk[0-9]+$ ]]; then
     if [[ $type != disk ]]; then
       echo "$DECK_EARLY_PROG: refusing '$disk': not a microSD whole disk (TYPE=$type; USB never a target)" >&2
+      deck_early_log "refusing '$disk': TYPE=$type, expected 'disk' for a microSD whole-disk device"
       return 2
     fi
   elif [[ $type != disk || $rm != 0 || $tran != nvme ]]; then
     echo "$DECK_EARLY_PROG: refusing '$disk': not an internal SSD or microSD card (TYPE=$type RM=$rm TRAN=$tran; USB never a target)" >&2
+    deck_early_log "refusing '$disk': TYPE=$type RM=$rm TRAN=$tran did not match the microSD-name path or the NVMe (disk,RM=0,TRAN=nvme) path"
     return 2
   fi
   local boot_source boot_disk
@@ -114,8 +119,10 @@ deck_early_require_target_disk() {
   if [[ -n $boot_source ]]; then
     boot_disk=$("$lsblk_bin" -no PKNAME "$boot_source" 2>/dev/null || true)
     [[ -n $boot_disk ]] || boot_disk=$boot_source
+    deck_early_log "require_target_disk '$disk': boot_source='$boot_source' boot_disk='$boot_disk'"
     if [[ $disk == "$boot_disk" || $disk == "$boot_source" || $base == "${boot_disk#/dev/}" ]]; then
       echo "$DECK_EARLY_PROG: refusing '$disk': it is the live boot medium, not the install target" >&2
+      deck_early_log "refusing '$disk': matched the resolved boot medium ('$boot_disk' / '$boot_source')"
       return 2
     fi
   fi
@@ -130,7 +137,17 @@ cmd_network_ready() {
 
 cmd_start() {
   local disk=${1:-}
-  [[ -n $disk ]] || usage
+  # Log file created FIRST, before any gate runs: previously it was only
+  # touched after every check below had already passed (see the old
+  # `touch "$DECK_EARLY_LOG"` further down), so a rejection at any of these
+  # gates -- exactly the failures most likely to explain "the install never
+  # began" -- went to the tty only and left the log file either absent or
+  # stale. mkdir -p is safe to call twice; the second call later is now a
+  # no-op.
+  mkdir -p "$DECK_EARLY_STATE_DIR" 2>/dev/null || true
+  touch "$DECK_EARLY_LOG" 2>/dev/null || true
+  deck_early_log "cmd_start invoked with disk='${disk}'"
+  [[ -n $disk ]] || { deck_early_log "usage error: no disk argument given"; usage; }
   # Internal SSD or microSD only: USB sticks (usb/sd*) are never targets,
   # and a /dev/vd* name is a VM disk. The form's own resolver
   # (deck_form_disk_list: NVMe TYPE==disk RM==0 TRAN==nvme, or microSD
@@ -138,12 +155,24 @@ cmd_start() {
   # enforces the same so calling it directly cannot bypass the wipe gate.
   case $disk in
     /dev/nvme[0-9]n[0-9]|/dev/mmcblk[0-9]) ;;
-    *) echo "$DECK_EARLY_PROG: refusing '$disk' (internal SSD or microSD only; USB never a target)" >&2; exit 2 ;;
+    *)
+      deck_early_log "refusing '$disk': fails the internal-SSD-or-microSD name pattern"
+      echo "$DECK_EARLY_PROG: refusing '$disk' (internal SSD or microSD only; USB never a target)" >&2
+      exit 2 ;;
   esac
-  [[ -b $disk ]] || { echo "$DECK_EARLY_PROG: no such block device '$disk'" >&2; exit 2; }
-  deck_early_require_oled
-  deck_early_require_target_disk "$disk"
-  mkdir -p "$DECK_EARLY_STATE_DIR"
+  if [[ ! -b $disk ]]; then
+    deck_early_log "refusing '$disk': no such block device (not yet enumerated by the kernel?)"
+    echo "$DECK_EARLY_PROG: no such block device '$disk'" >&2
+    exit 2
+  fi
+  if ! deck_early_require_oled; then
+    deck_early_log "refusing '$disk': hardware failed the verified-OLED gate"
+    exit 2
+  fi
+  if ! deck_early_require_target_disk "$disk"; then
+    deck_early_log "refusing '$disk': failed deck_early_require_target_disk (see message above)"
+    exit 2
+  fi
   if [[ -f $DECK_EARLY_DISK_FILE ]]; then
     local prior
     prior=$(cat "$DECK_EARLY_DISK_FILE" 2>/dev/null || true)
@@ -151,11 +180,15 @@ cmd_start() {
       local st
       st=$(deck_early_status_word)
       case $st in
-        running|done) exit 0 ;;
-        failed) echo "$DECK_EARLY_PROG: early stage for $disk already failed; see $DECK_EARLY_ERROR_FILE" >&2; exit 1 ;;
+        running|done) deck_early_log "'$disk' already $st; no-op"; exit 0 ;;
+        failed)
+          deck_early_log "early stage for '$disk' already failed; see $DECK_EARLY_ERROR_FILE"
+          echo "$DECK_EARLY_PROG: early stage for $disk already failed; see $DECK_EARLY_ERROR_FILE" >&2
+          exit 1 ;;
       esac
       # A stale non-terminal state (e.g. `absent`) with the same disk: restart below.
     else
+      deck_early_log "refusing '$disk': early stage already bound to a different disk '$prior'"
       echo "$DECK_EARLY_PROG: early stage already bound to '$prior'; refusing a different disk '$disk'" >&2
       exit 2
     fi

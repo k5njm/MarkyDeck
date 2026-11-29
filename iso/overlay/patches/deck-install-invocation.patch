@@ -2,7 +2,7 @@ diff --git a/configs/airootfs/root/.automated_script.sh b/configs/airootfs/root/
 index 22b68fe..eb39faf 100644
 --- a/configs/airootfs/root/.automated_script.sh
 +++ b/configs/airootfs/root/.automated_script.sh
-@@ -123,6 +123,55 @@ else
+@@ -101,6 +101,66 @@
    ./configurator
  fi
  
@@ -15,7 +15,18 @@ index 22b68fe..eb39faf 100644
 +# from boot); gaming=no stays fully offline. The late stage runs through the
 +# dashboard below, exactly as the interactive path. Missing/invalid choice
 +# files abort loudly -- installing an unanswered variant is never a default.
-+if [[ ${OMARCHY_DECK_CIDATA_EARLY:-} != 0 ]] && [[ -f /root/user_configuration.json ]]; then
++# Gated on OMARCHY_UI_INTERACTIVE=no -- the exact flag the cidata branch a
++# few lines up already sets on success -- not on a private variable of its
++# own: a bare `${OMARCHY_DECK_CIDATA_EARLY:-} != 0` is true whenever the
++# variable is unset (nothing anywhere ever set it), so this block ran
++# unconditionally on EVERY install, cidata or fully interactive. It still
++# "passed" the VM cidata suite, because a cidata run really does drop
++# /root/preinstalls and /root/gaming, so the accidental unconditional
++# execution happened to find what it expected there. A real interactive
++# install has no cidata drive and neither file, and hit the exit 1 below
++# after everything else -- disk partitioning, Early install, Steam
++# download -- had already finished, on the last screen this script owns.
++if [[ ${OMARCHY_UI_INTERACTIVE:-yes} == no ]] && [[ -f /root/user_configuration.json ]]; then
 +  deck_early_disk=$(jq -r '.disk_config.device_modifications[0].device // empty' /root/user_configuration.json 2>/dev/null || true)
 +  if [[ -n $deck_early_disk && -x /usr/local/bin/omarchy-deck-early ]]; then
 +    mkdir -p /run/omarchy-deck/choices
