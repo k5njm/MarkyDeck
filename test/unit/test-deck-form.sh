@@ -2368,19 +2368,19 @@ LC_ALL=C grep -qxF 'status=connected' "$work/state/$DECK_NET_OUTCOME_FILE" ||
   fail "the outcome record must carry the status it was given, not the injected one"
 pass "the outcome record sanitises the SSID, so a hostile network name cannot forge a status line"
 
-echo "--- S1 the passphrase prompt: --password, and a sanitised prompt string --"
+echo "--- S1 the passphrase prompt: visible input, and a sanitised prompt string --"
 
-# 🔴 MEASURED on the real wizard (T4 §4 S1's flow trace): passwords never
-# echo. The OSK is how the user types and the field shows dots.
+# Fork UX departure: show the Wi-Fi passphrase in plaintext so trackpad OSK
+# typos are visible immediately on a handheld.
 : >"$work/gum-pass.log"
 got=$(FAKE_GUM_LOG="$work/gum-pass.log" FAKE_GUM_INPUT_OUTPUT="hunter2" \
       DECK_FORM_OSK_UP=1 PATH="$work/bin-fakegum:$PATH" \
       deck_form_wifi_passphrase_body "MyNet" 2>/dev/null)
 [[ $got == hunter2 ]] || fail "the passphrase body must return what was typed" "got: $got"
-LC_ALL=C grep -qF -- "--password" "$work/gum-pass.log" ||
-  fail "the passphrase prompt MUST pass --password -- a Wi-Fi passphrase must never echo on a screen someone else can see" \
+! LC_ALL=C grep -qF -- "--password" "$work/gum-pass.log" ||
+  fail "the Wi-Fi passphrase prompt should be visible (no --password) for handheld OSK usability" \
        "$(cat "$work/gum-pass.log")"
-pass "the passphrase prompt uses gum input --password (never echoes) and returns what was typed"
+pass "the passphrase prompt uses visible gum input and returns what was typed"
 
 # The SSID reaches a --prompt string that is written straight to the
 # console. An ANSI escape there repaints the screen the user is typing a

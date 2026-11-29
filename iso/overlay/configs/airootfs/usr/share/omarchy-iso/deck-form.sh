@@ -2944,10 +2944,9 @@ deck_form_wifi_passphrase_body() {
     # open network or a wired connection needs nothing typed at all.
     deck_form_warn "the on-screen keyboard did not start -- there is no way to type a password here. Press B to go back to the network list: an open network, or ethernet on a dock, needs no password."
   fi
-  # 🔴 --password, and it is MEASURED, not stylistic: T4 §4 S1's flow trace
-  # records that the real wizard never echoes a password. The OSK is how
-  # the user types; the field shows dots.
-  gum input --password --placeholder "Wi-Fi password" --prompt "Password for ${safe}> "
+  # Show the Wi-Fi passphrase in plaintext: on a handheld TTY trackpad OSK,
+  # blind dots cause frequent typos and shoulder-surfing risk is negligible.
+  gum input --placeholder "Wi-Fi password (visible)" --prompt "Password for ${safe}> "
 }
 
 # deck_form_wifi_scan <iface> <out-parsed-file>
@@ -4195,7 +4194,8 @@ deck_form_summary_rows() {
 # (Reboot / Power off, never a shell -- the existing dead-end pattern)
 # instead of Install: there is nothing to wait for and no LATE to run.
 deck_form_early_failed_menu() {
-  local choice action err systemctl_bin=${DECK_SYSTEMCTL_BIN:-systemctl}
+  local choice action err log_file=${DECK_EARLY_LOG:-/var/log/omarchy-deck-early.log}
+  local systemctl_bin=${DECK_SYSTEMCTL_BIN:-systemctl}
   err=$(deck_form_early_error)
   while true; do
     clear_logo
@@ -4204,7 +4204,19 @@ deck_form_early_failed_menu() {
     [[ -n $err ]] && say --foreground 1 "$err"
     say "Nothing more can be installed from here, and Install is not offered."
     echo
-    choice=$(deck_form_disk_dead_end_items | gum choose --header "What next?") || choice=""
+    choice=$(printf '%s\n' "View log" "$(deck_form_disk_dead_end_items)" | gum choose --header "What next?") || choice=""
+    if [[ $choice == "View log" ]]; then
+      clear_logo
+      echo
+      if [[ -r $log_file ]]; then
+        tail -n 35 "$log_file"
+      else
+        say --foreground 1 "Log file not found: $log_file"
+      fi
+      echo
+      gum choose --header "Press A / Enter to return" "Back" >/dev/null 2>&1 || true
+      continue
+    fi
     action=$(deck_form_disk_dead_end_action_for "$choice")
     case $action in
       reboot)   "$systemctl_bin" reboot ;;
