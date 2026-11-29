@@ -317,7 +317,11 @@ render_early_config() {
   boot_start=1048576
   boot_size=2147483648
   root_start=$((boot_start + boot_size))
-  root_size=$((disk_bytes - root_start - 1048576))
+  # Align root_size down to a 1 MiB boundary: real NVMe drives (e.g. 256 GB =
+  # 256060514304 bytes) and microSD cards are rarely exact multiples of 1 MiB,
+  # whereas synthetic QEMU disk images always are. Without MiB alignment,
+  # archinstall aborts at config load with "Partition is misaligned".
+  root_size=$(( ((disk_bytes - root_start - 1048576) / 1048576) * 1048576 ))
   if (( root_size <= 0 )); then
     echo "$DECK_EARLY_PROG: disk $device is too small for a 2GiB ESP + any root" >&2
     printf 'disk %s is too small for the early install layout\n' "$device" >"$DECK_EARLY_ERROR_FILE"
