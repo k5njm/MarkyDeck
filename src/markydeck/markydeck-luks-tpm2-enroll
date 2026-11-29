@@ -58,16 +58,17 @@ EOF
 
 patch_limine_cmdline() {
   local luks_uuid=$1
+  local luks_partuuid=${2:-}
   local limine_file
   for limine_file in "${ROOT_PREFIX}/etc/default/limine" "${ROOT_PREFIX}/boot/limine.conf"; do
     [[ -f "$limine_file" ]] || continue
     if grep -q "rd.luks.name=${luks_uuid}=" "$limine_file"; then
       continue
     fi
-    if grep -q "cryptdevice=UUID=${luks_uuid}:" "$limine_file"; then
+    if grep -qE "cryptdevice=(UUID=${luks_uuid}|PARTUUID=${luks_partuuid:-__NONE__}):" "$limine_file"; then
       cp -a "$limine_file" "${limine_file}.markydeck.bak"
       sed -E -i \
-        "s|cryptdevice=UUID=${luks_uuid}:([^[:space:]\"]+)(:[^[:space:]\"]*)?|rd.luks.name=${luks_uuid}=\1 rd.luks.options=${luks_uuid}=tpm2-device=auto|g" \
+        "s|cryptdevice=(UUID=${luks_uuid}|PARTUUID=${luks_partuuid:-__NONE__}):([^[:space:]\"]+)(:[^[:space:]\"]*)?|rd.luks.name=${luks_uuid}=\2 rd.luks.options=${luks_uuid}=tpm2-device=auto|g" \
         "$limine_file"
     fi
   done
@@ -98,9 +99,10 @@ luks_dev=$(detect_luks_device) || {
 
 if (( DRY_RUN )); then
   luks_uuid="${MARKYDECK_TEST_UUID:-$(blkid -s UUID -o value "$luks_dev" 2>/dev/null || echo '00000000-0000-0000-0000-000000000000')}"
+  luks_partuuid="${MARKYDECK_TEST_PARTUUID:-$(blkid -s PARTUUID -o value "$luks_dev" 2>/dev/null || true)}"
   install_pinpad_assets
   write_mkinitcpio_dropin
-  patch_limine_cmdline "$luks_uuid"
+  patch_limine_cmdline "$luks_uuid" "$luks_partuuid"
   echo "DRY-RUN OK: device=$luks_dev uuid=$luks_uuid"
   exit 0
 fi
@@ -115,22 +117,22 @@ command -v systemd-cryptenroll >/dev/null 2>&1 || {
 }
 
 luks_uuid=$(blkid -s UUID -o value "$luks_dev")
+luks_partuuid=$(blkid -s PARTUUID -o value "$luks_dev" 2>/dev/null || true)
 [[ -n "$luks_uuid" ]] || {
   echo "ERROR: could not read UUID for $luks_dev" >&2
   exit 1
 }
 
 echo "Enrolling TPM2-with-PIN on $luks_dev (UUID=$luks_uuid, PCRs='${PCRS}')..."
-systemd-cryptenroll \
-  --wipe-slot=tpm2 \
-  --tpm2-device=auto \
-  --tpm2-with-pin=yes \
-  --tpm2-pcrs="$PCRS" \
-  "$luks_dev"
+enroll_args=(--wipe-slot=tpm2 --tpm2-device=auto --tpm2-with-pin=yes --tpm2-pcrs="$PCRS")
+if [[ -n "${MARKYDECK_UNLOCK_KEY_FILE:-}" ]]; then
+  enroll_args+=(--unlock-key-file="$MARKYDECK_UNLOCK_KEY_FILE")
+fi
+systemd-cryptenroll "${enroll_args[@]}" "$luks_dev"
 
 install_pinpad_assets
 write_mkinitcpio_dropin
-patch_limine_cmdline "$luks_uuid"
+patch_limine_cmdline "$luks_uuid" "$luks_partuuid"
 
 echo "Rebuilding initramfs..."
 if command -v limine-mkinitcpio >/dev/null 2>&1; then
