@@ -74,7 +74,7 @@ Zero-ISO-rebuild, agent-friendly installation inspired by Raspberry Pi Imager + 
 1. **Replace `deck-form.sh` (`gum` bash wrapper) with a clean single-app TUI** (Go/Bubbletea or Python/Textual):
    - Persistent step breadcrumbs (`Drive → Wi-Fi → Options → Apps → Security → Account → Review → Install`).
    - **Pre-Install Review & Confirm screen for `markydeck.toml`:** displays all loaded settings/defaults with credentials redacted (`LUKS2: enabled`, target disk, Wi-Fi SSID, Tailscale key loaded, Gaming Mode, bundles) and lets you inspect, edit, or confirm before wiping (with optional `auto_confirm = true` for headless installs).
-   - Non-flickering live progress footer (phase, %, MB/s, ETA) + built-in scrollable log viewer.
+   - Non-flickering live progress header (phase, %, MB/s, ETA) + **live scrolling log pane in the bottom third of the screen** (tailing `/var/log/omarchy-install.log` so you always see Linux activity in real time instead of a black-box progress bar).
    - Eliminates duplicate disk prompts and confusing masked confirmation screens.
 2. **OS-Level Voice Commands (Intent Router)**
    - Dedicated shortcut (e.g., `Select (⧉)` hold or `STEAM + ☰`, separate from `☰` text dictation) that routes offline Parakeet TDT v3 transcripts to OS/Hyprland actions instead of typing into the active text field.
