@@ -992,6 +992,50 @@ check("A after STEAM is released is Enter again",
       mm.translate(e.EV_KEY, e.BTN_SOUTH, 1, 0.25), [(e.KEY_ENTER, 1)])
 check("and nothing was launched", mm.pending_actions, [])
 
+# --- STEAM+L1 copy, STEAM+R1 paste, STEAM+Select clipboard history ----------
+check("every clipboard action is reachable from a chord",
+      sorted(set(m.CLIPBOARD_ACTIONS) - set(m.CHORD_PRESSES.values())), [])
+check("clipboard actions do not collide with MENU_ACTIONS",
+      sorted(set(m.CLIPBOARD_ACTIONS) & set(m.MENU_ACTIONS)), [])
+
+for _btn, _act, _plain in (
+    (e.BTN_TL, "clipboard-copy", e.KEY_PAGEUP),
+    (e.BTN_TR, "clipboard-paste", e.KEY_PAGEDOWN),
+    (e.BTN_SELECT, "clipboard-history", e.KEY_ESC),
+):
+    mm = fresh()
+    mm.translate(e.EV_KEY, e.BTN_MODE, 1, 0.0)
+    check(f"STEAM+{_act} suppresses its plain key on press",
+          mm.translate(e.EV_KEY, _btn, 1, 0.1), [])
+    check(f"STEAM+{_act} queues {_act}", mm.pending_actions, [_act])
+    check(f"STEAM+{_act} autorepeat does not re-queue",
+          (mm.translate(e.EV_KEY, _btn, 2, 0.15), mm.pending_actions),
+          ([], [_act]))
+    check(f"STEAM+{_act} release does not emit plain key or apps menu",
+          (mm.translate(e.EV_KEY, _btn, 0, 0.2),
+           mm.translate(e.EV_KEY, e.BTN_MODE, 0, 0.25),
+           mm.pending_actions),
+          ([], [], [_act]))
+    mm = fresh()
+    check(f"{_act} partner pressed alone still emits its plain key",
+          (mm.translate(e.EV_KEY, _btn, 1, 0.0),
+           mm.translate(e.EV_KEY, _btn, 0, 0.1),
+           mm.pending_actions),
+          ([(_plain, 1)], [(_plain, 0)], []))
+
+_result, _fake, _err = with_fake_subprocess(lambda: m.run_clipboard_action("clipboard-history"))
+check("clipboard-history spawns omarchy-menu-clipboard",
+      (_result, [argv for argv, _kw in _fake.calls], _err),
+      (True, [["omarchy-menu-clipboard"]], ""))
+_result, _fake, _err = with_fake_subprocess(lambda: m.run_clipboard_action("clipboard-copy", dry_run=True))
+check("clipboard-copy --dry-run reports without spawning",
+      (_result, _fake.calls, "clipboard-copy ->" in _err), (True, [], True))
+_result, _fake, _err = with_fake_subprocess(
+    lambda: m.run_clipboard_action("clipboard-paste"),
+    error=FileNotFoundError(2, "No such file or directory", "markydeck-clipboard"))
+check("missing clipboard helper fails loudly without raising",
+      (_result, "the rest of the mapper is unaffected" in _err), (False, True))
+
 # The pad's own autorepeat under a held STEAM must not fire it repeatedly -- a
 # thumb resting on B would otherwise open a terminal several times a second.
 mm = fresh()

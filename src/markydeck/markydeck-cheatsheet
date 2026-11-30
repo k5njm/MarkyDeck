@@ -29,6 +29,11 @@ cat <<'\''EOF'\''
     ☰ (Start) Hold          Push-to-Talk (release to type)
     ☰ (Start) Triple-tap    Toggle hands-free latched dictation
 
+  CLIPBOARD (Universal — terminal & GUI apps)
+    STEAM + L1              Copy  (foot terminal also auto-copies on highlight)
+    STEAM + R1              Paste
+    STEAM + ⧉ (Select)      Clipboard History (tap/Enter auto-pastes)
+
   BACK PADDLES
     L4 (upper left)         Zoom / Maximize active window
     L5 (lower left)         Cycle focus to next window
@@ -48,7 +53,7 @@ cat <<'\''EOF'\''
 
   NAVIGATION & HARDWARE
     Right Trackpad          Mouse pointer
-    L2 / R2                 Left / Right click
+    R2 / L2                 Left / Right click
     D-Pad / Left Stick      Arrow keys
     A / B / X / Y           Enter / Esc / Backspace / Space
     L1 / R1                 Page Up / Page Down

@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# MarkyDeck universal clipboard helper for Steam Deck controller chords:
+#   markydeck-clipboard copy     (STEAM + L1) -> Ctrl+Shift+C in terminals, Ctrl+C elsewhere
+#   markydeck-clipboard paste    (STEAM + R1) -> Ctrl+Shift+V in terminals, Ctrl+V elsewhere
+#   markydeck-clipboard history  (STEAM + Select) -> Omarchy Clipboard Manager
+set -euo pipefail
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+if [[ -z ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
+  HYPRLAND_INSTANCE_SIGNATURE=$(find "$XDG_RUNTIME_DIR/hypr" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' 2>/dev/null | sort -rn | head -n 1 | awk '{print $2}')
+  export HYPRLAND_INSTANCE_SIGNATURE
+fi
+if [[ -z ${WAYLAND_DISPLAY:-} ]]; then
+  WAYLAND_DISPLAY=$(basename "$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -name 'wayland-*' ! -name '*.lock' | sort | head -n 1)" 2>/dev/null || true)
+  export WAYLAND_DISPLAY
+fi
+
+action="${1:-}"
+case "$action" in
+  history)
+    exec omarchy-menu-clipboard
+    ;;
+  copy|paste) ;;
+  *)
+    printf 'usage: markydeck-clipboard <copy|paste|history>\n' >&2
+    exit 2
+    ;;
+esac
+
+# Match Omarchy's default/hypr/bindings/clipboard.lua terminal detection:
+# terminals carry a "terminal" (or dynamic "terminal*") tag in Hyprland.
+is_terminal=0
+if active_json=$(hyprctl -j activewindow 2>/dev/null); then
+  if jq -e '(.tags // []) | any(sub("\\*$"; "") == "terminal")' <<<"$active_json" >/dev/null 2>&1; then
+    is_terminal=1
+  fi
+fi
+
+if [[ $is_terminal -eq 1 ]]; then
+  mods="CTRL SHIFT"
+else
+  mods="CTRL"
+fi
+
+if [[ $action == copy ]]; then
+  key="C"
+else
+  key="V"
+fi
+
+# Mirror Omarchy's down/up split (50ms) so Hyprland never leaves synthetic
+# modifier state stuck/repeating.
+hyprctl dispatch "hl.dsp.send_key_state({ mods = \"${mods}\", key = \"${key}\", state = \"down\" })" >/dev/null
+sleep 0.05
+hyprctl dispatch "hl.dsp.send_key_state({ mods = \"${mods}\", key = \"${key}\", state = \"up\" })" >/dev/null
+
+if command -v omarchy-osd >/dev/null 2>&1; then
+  if [[ $action == copy ]]; then
+    omarchy-osd -i "󰆏" -m "Copied" -d 900 >/dev/null 2>&1 || true
+  else
+    omarchy-osd -i "󰆒" -m "Pasted" -d 900 >/dev/null 2>&1 || true
+  fi
+fi

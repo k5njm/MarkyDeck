@@ -166,6 +166,7 @@ source=('README'
   'pizza-alt-slab.txt'
   'markydeck-apps'
   'markydeck-cheatsheet'
+  'markydeck-clipboard'
   'markydeck-initrd-pinpad.c'
   'markydeck-luks-tpm2-enroll'
   'markydeck-microsd-automount'
@@ -185,7 +186,7 @@ source=('README'
   '0040-limine-boot-timeout.meta'
   '0050-lock-touch-pinpad.patch'
   '0050-lock-touch-pinpad.meta')
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 # The one place the patch payload's destination is written down. The applier's
 # own DEFAULT_PATCH_DIR is /usr/share/omarchy-deck/patches and deck_patches.py's
@@ -318,7 +319,7 @@ package() {
   # R5 cheat sheet, persistent microSD automount, curated app bundles, and
   # LUKS2+TPM2 Android-style initramfs touch PIN pad.
   local md_bin
-  for md_bin in markydeck-apps markydeck-cheatsheet markydeck-luks-tpm2-enroll markydeck-microsd-automount markydeck-screenshot markydeck-voice-ctl markydeck-voice-setup; do
+  for md_bin in markydeck-apps markydeck-cheatsheet markydeck-clipboard markydeck-luks-tpm2-enroll markydeck-microsd-automount markydeck-screenshot markydeck-voice-ctl markydeck-voice-setup; do
     install -Dm755 "$srcdir/$md_bin" "$pkgdir/usr/local/bin/$md_bin"
   done
   install -Dm755 "$srcdir/markydeck-voice-daemon.py" "$pkgdir/usr/local/bin/markydeck-voice-daemon"

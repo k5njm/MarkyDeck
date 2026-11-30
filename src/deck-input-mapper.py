@@ -426,22 +426,28 @@ CLOSE_CHORD_PRESS = e.BTN_WEST  # physical Y
 # `chord_keys_down` still pairs a release that arrives after STEAM was grabbed.
 TERMINAL_CHORD_PRESS = e.BTN_EAST   # physical B
 BROWSER_CHORD_PRESS = e.BTN_SOUTH   # physical A
+COPY_CHORD_PRESS = e.BTN_TL         # physical L1 (universal copy)
+PASTE_CHORD_PRESS = e.BTN_TR        # physical R1 (universal paste)
+CLIPBOARD_CHORD_PRESS = e.BTN_SELECT  # physical Select (clipboard history)
 
 # Every button that means something WHILE STEAM IS HELD, and what it queues.
 #
 # ⚠️ ONE TABLE, BECAUSE THE STUCK-KEY GUARD READS IT. Each of these codes also
 # has a plain meaning in BUTTON_MAP (X is Backspace, Y is Space, B is Esc, A is
-# Enter), so a press that lands BEFORE Steam is grabbed and a release that lands
-# AFTER must still be paired -- see `chord_keys_down` and the guard at the top
-# of `translate`.
+# Enter, L1/R1 are PgUp/PgDn, Select is Esc), so a press that lands BEFORE
+# Steam is grabbed and a release that lands AFTER must still be paired -- see
+# `chord_keys_down` and the guard at the top of `translate`.
 # Adding a chord partner here without adding it to BUTTON_MAP's release path is
-# how a face button gets held down forever; keeping the set in one place is what
+# how a button gets held down forever; keeping the set in one place is what
 # makes that impossible rather than merely unlikely.
 CHORD_PRESSES: dict[int, str] = {
     OSK_CHORD_PRESS: "toggle-osk",
     CLOSE_CHORD_PRESS: "close-window",
     TERMINAL_CHORD_PRESS: "launch-terminal",
     BROWSER_CHORD_PRESS: "launch-browser",
+    COPY_CHORD_PRESS: "clipboard-copy",
+    PASTE_CHORD_PRESS: "clipboard-paste",
+    CLIPBOARD_CHORD_PRESS: "clipboard-history",
 }
 
 # --- Omarchy's menus on STEAM and QAM (docs/PROGRESS.md §5.23 item 3) --------
@@ -588,6 +594,14 @@ LAUNCH_BROWSER_ARGV = ["omarchy-launch-browser"]
 LAUNCH_ACTIONS: dict[str, list[str]] = {
     "launch-terminal": LAUNCH_TERMINAL_ARGV,
     "launch-browser": LAUNCH_BROWSER_ARGV,
+}
+
+# --- STEAM+L1 / STEAM+R1 / STEAM+Select: universal copy, paste & history -----
+CLIPBOARD_MENU = "omarchy-menu-clipboard"
+CLIPBOARD_ACTIONS: dict[str, list[str]] = {
+    "clipboard-copy": [_resolve_markydeck_bin("markydeck-clipboard") or "markydeck-clipboard", "copy"],
+    "clipboard-paste": [_resolve_markydeck_bin("markydeck-clipboard") or "markydeck-clipboard", "paste"],
+    "clipboard-history": [CLIPBOARD_MENU],
 }
 
 # --- what STEAM + the left stick runs, and why it is not brightnessctl -------
@@ -3289,6 +3303,25 @@ def run_launch_action(action: str, dry_run: bool = False) -> bool:
     return True
 
 
+def run_clipboard_action(action: str, dry_run: bool = False) -> bool:
+    """STEAM+L1 / STEAM+R1 / STEAM+Select: universal copy, paste, or history."""
+    argv = CLIPBOARD_ACTIONS.get(action)
+    if argv is None:
+        print(f"deck-input-mapper: unknown clipboard action {action!r}; nothing started",
+              file=sys.stderr, flush=True)
+        return False
+    printable = " ".join(argv)
+    if dry_run:
+        print(f"{action} -> {printable}", file=sys.stderr, flush=True)
+        return True
+    if not spawn_detached(argv, f"run `{printable}`"):
+        print(f"deck-input-mapper: that chord does nothing until `{argv[0]}` is "
+              "installed and on PATH; the rest of the mapper is unaffected",
+              file=sys.stderr, flush=True)
+        return False
+    return True
+
+
 # Whether the brightness binding has already explained itself. See below.
 _brightness_complained = False
 
@@ -5357,6 +5390,12 @@ def main() -> None:
                     print(f"{action} -> {' '.join(LAUNCH_ACTIONS[action])}",
                           file=sys.stderr, flush=True)
                 run_launch_action(action, dry_run=ui is None)
+                continue
+            if action in ("clipboard-copy", "clipboard-paste", "clipboard-history"):
+                if args.verbose and ui is not None:
+                    print(f"{action} -> {' '.join(CLIPBOARD_ACTIONS[action])}",
+                          file=sys.stderr, flush=True)
+                run_clipboard_action(action, dry_run=ui is None)
                 continue
             # Spelled out for the reason above.
             if action in ("brightness-up", "brightness-down"):
