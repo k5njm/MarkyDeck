@@ -9,7 +9,7 @@ Designed for Steam Deck (controller-only or keyboard) + Omarchy/PipeWire:
   - PipeWire native capture (16 kHz mono 16-bit WAV = ~1.9 MB/min, Parakeet native)
   - True Pause/Resume into a single WAV + safe flush on stop/quit/low disk
   - One-button offline chunked transcription via markydeck-transcribe -> .md
-  - Direct playback via pw-play and open-transcript in Apostrophe / xdg-open
+  - Direct playback via pw-play and open-transcript in Vellum / xdg-open
 
 Controls (Controller / Keyboard):
   A / Y / Space / r    Record / Pause / Resume
@@ -17,7 +17,7 @@ Controls (Controller / Keyboard):
   D-Pad Up/Down / j/k  Browse saved tapes
   L1 / PgUp / p        Play / Stop selected tape
   R1 / PgDn / t        Transcribe selected tape -> .md (offline Parakeet v3)
-  D-Pad Right / o      Open .md transcript in Apostrophe
+  D-Pad Right / o      Open .md transcript in Vellum
   B / Esc / q          Quit (auto-saves if recording)
 """
 
@@ -608,7 +608,7 @@ class ReelApp:
         if not md_path.is_file():
             self.set_status("No transcript yet — press R1 / T to transcribe first", C_AMBER)
             return
-        viewer = shutil.which("apostrophe") or shutil.which("xdg-open")
+        viewer = resolve_helper("vellum") or shutil.which("xdg-open") or shutil.which("apostrophe")
         if not viewer:
             self.set_status(f"Saved at {md_path}", C_CYAN)
             return
