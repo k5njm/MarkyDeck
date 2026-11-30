@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for src/markydeck/markydeck-reel and src/markydeck/markydeck-transcribe."""
+"""Unit tests for src/markydeck/reel and src/markydeck/markydeck-transcribe."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import tempfile
 import wave
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
-REEL_BIN = REPO_ROOT / "src" / "markydeck" / "markydeck-reel"
+REEL_BIN = REPO_ROOT / "src" / "markydeck" / "reel"
 TRANSCRIBE_BIN = REPO_ROOT / "src" / "markydeck" / "markydeck-transcribe"
 
 FAILURES = 0
