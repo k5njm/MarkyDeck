@@ -1452,6 +1452,79 @@ pass "nothing in src/ writes /etc/modprobe.d -- boot always leaves lizard mode o
 pass "no 'options hid_steam ...' line is generated anywhere in src/"
 
 # ---------------------------------------------------------------------------
+# 8d. the systemd-sleep resume hook -- re-apply lizard_mode=N after deep sleep
+#
+# Measured on Jupiter (kernel 7.2.15-4-omarchy): deep suspend resets the Steam
+# Deck controller USB device (28de:1205), reverting its firmware to lizard mode
+# ON while /sys/module/hid_steam/parameters/lizard_mode still reads N.
+# Bouncing on -> off forces hid_steam to re-send the HID disable report, and
+# MUST ONLY fire on 'post' resume when sysfs already reads N.
+
+lz_sleep="$work/deck-lizard-sleep"
+lz_sleep_log="$work/deck-lizard-sleep.log"
+lz_fake_helper="$work/fake-lizard-helper"
+cat >"$lz_fake_helper" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >>"$lz_sleep_log"
+case "\$1" in
+  on)  printf 'Y\n' >"$lz_node" ;;
+  off) printf 'N\n' >"$lz_node" ;;
+  *)   exit 2 ;;
+esac
+EOF
+chmod +x "$lz_fake_helper"
+
+render_lizard_sleep_hook "$lz_fake_helper" "$lz_node" >"$lz_sleep"
+chmod +x "$lz_sleep"
+
+bash -n "$lz_sleep" 2>"$work/stderr" ||
+  fail_test "render_lizard_sleep_hook emits syntactically valid bash" "$(cat "$work/stderr")"
+pass "render_lizard_sleep_hook emits syntactically valid bash"
+
+grep -qF -- "$INSTALL_MARKER" "$lz_sleep" ||
+  fail_test "the rendered sleep hook carries the '#'-commented marker" "expected: $INSTALL_MARKER"
+pass "the rendered sleep hook carries '${INSTALL_MARKER}'"
+
+render_lizard_sleep_hook >"$work/lizard-sleep-default"
+grep -qx "HELPER=${LIZARD_HELPER}" "$work/lizard-sleep-default" ||
+  fail_test "render_lizard_sleep_hook defaults to LIZARD_HELPER" "expected HELPER=${LIZARD_HELPER}"
+grep -qx "NODE=${LIZARD_SYSFS}" "$work/lizard-sleep-default" ||
+  fail_test "render_lizard_sleep_hook defaults to LIZARD_SYSFS" "expected NODE=${LIZARD_SYSFS}"
+pass "render_lizard_sleep_hook with no arguments bakes in ${LIZARD_HELPER} and ${LIZARD_SYSFS}"
+
+# pre-suspend must do nothing even when lizard_mode is N.
+rm -f "$lz_sleep_log"
+printf 'N\n' >"$lz_node"
+"$lz_sleep" pre suspend || fail_test "sleep hook exits 0 on 'pre'"
+[[ ! -s $lz_sleep_log ]] || fail_test "sleep hook does not invoke helper on 'pre'" "got: $(cat "$lz_sleep_log")"
+pass "sleep hook is a no-op on 'pre' suspend"
+
+# post-resume when lizard_mode is Y (Gaming Mode / no-mapper boot) MUST NOT turn it off.
+rm -f "$lz_sleep_log"
+printf 'Y\n' >"$lz_node"
+"$lz_sleep" post suspend || fail_test "sleep hook exits 0 on 'post' when node is Y"
+[[ ! -s $lz_sleep_log ]] || fail_test "sleep hook must never touch lizard mode when node is Y" "got: $(cat "$lz_sleep_log")"
+[[ $(cat "$lz_node") == Y ]] || fail_test "sleep hook leaves Y untouched"
+pass "sleep hook leaves Y untouched on 'post' resume (safe for Gaming Mode / no-mapper boots)"
+
+# post-resume when lizard_mode is N (Desktop Mode with mapper) MUST bounce on -> off.
+rm -f "$lz_sleep_log"
+printf 'N\n' >"$lz_node"
+"$lz_sleep" post suspend || fail_test "sleep hook exits 0 on 'post' when node is N"
+[[ $(tr '\n' ' ' <"$lz_sleep_log") == "on off " ]] ||
+  fail_test "sleep hook bounces 'on' then 'off' on 'post' resume when node is N" "got: $(cat "$lz_sleep_log" 2>/dev/null || echo '<empty>')"
+[[ $(cat "$lz_node") == N ]] || fail_test "sleep hook leaves node at N after bounce"
+pass "sleep hook bounces 'on' -> 'off' on 'post' resume when node is N"
+
+# missing sysfs node (non-Deck hardware / hid_steam unloaded) exits 0 cleanly.
+render_lizard_sleep_hook "$lz_fake_helper" "$work/no-such-node" >"$work/lizard-sleep-missing"
+chmod +x "$work/lizard-sleep-missing"
+rm -f "$lz_sleep_log"
+"$work/lizard-sleep-missing" post suspend || fail_test "sleep hook exits 0 when sysfs node is absent"
+[[ ! -s $lz_sleep_log ]] || fail_test "sleep hook does not run helper when sysfs node is absent"
+pass "sleep hook degrades cleanly (exit 0) when sysfs node is absent"
+
+# ---------------------------------------------------------------------------
 # 9. The two ways back to Gaming Mode must run the SAME command
 #
 # There are two of them -- a .desktop entry every shell reads, and a Quickshell

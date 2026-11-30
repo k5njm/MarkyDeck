@@ -1043,6 +1043,15 @@ readonly LIZARD_DROPIN="${MAPPER_UNIT}.d/50-deck-lizard-mode.conf"
 # for a user it has never met, so T5 can bake it into the image unchanged.
 readonly LIZARD_RESTORE_UNIT=/etc/systemd/user/deck-lizard-restore.service
 
+# systemd-sleep hook that re-applies lizard_mode=N after resume from deep
+# suspend. Measured on Jupiter (kernel 7.2.15-4-omarchy): deep suspend resets
+# the Steam Deck controller USB device (28de:1205), reverting its firmware to
+# lizard mode ON while /sys/module/hid_steam/parameters/lizard_mode still
+# reads N. Bouncing on -> off forces hid_steam to re-send the HID
+# disable-lizard-mode report, and ONLY fires when sysfs already reads N
+# (so Gaming Mode / no-mapper boots are untouched).
+readonly LIZARD_SLEEP_HOOK=/usr/lib/systemd/system-sleep/deck-lizard-mode
+
 # The absolute sudo, for the drop-in's Exec lines. systemd runs Exec= without a
 # shell and wants an absolute path for the first token. NOT the same thing as
 # this script's own ${SUDO}, which is "sudo" or the empty string depending on
@@ -5688,6 +5697,45 @@ ExecStart=${SUDO_BIN} -n ${LIZARD_HELPER} on
 EOF
 }
 
+# systemd-sleep hook: re-apply lizard_mode=N after resume from deep suspend.
+# Deep suspend resets the Steam Deck controller USB device (28de:1205), which
+# silently reverts the controller firmware to lizard mode ON even though the
+# kernel module parameter still reads N. Bouncing on -> off forces hid_steam
+# to re-send the disable-lizard-mode HID feature report.
+#
+# Safe by construction: only runs on 'post' resume AND only when the sysfs node
+# ALREADY reads N (meaning deck-input-mapper is actively holding the pad in
+# Desktop Mode). Gaming Mode and no-mapper boots leave the node at Y and are
+# untouched.
+render_lizard_sleep_hook() {
+  local helper=${1:-$LIZARD_HELPER}
+  local node=${2:-$LIZARD_SYSFS}
+  cat <<EOF
+#!/usr/bin/env bash
+#
+# deck-lizard-mode (systemd-sleep hook) -- re-apply lizard_mode=N after resume.
+${INSTALL_MARKER}
+#
+# On deep suspend, the Steam Deck controller USB device (28de:1205) resets on
+# resume, reverting its firmware to lizard mode ON even though ${node} still
+# reads N. That leaves the firmware's un-grabbed HID keyboard/mouse active
+# alongside deck-input-mapper (e.g. Start/☰ sends Esc).
+#
+# Only runs on 'post' resume AND only when ${node} already reads N. Gaming Mode
+# and no-mapper boots leave the node at Y and are untouched.
+set -euo pipefail
+
+[[ \${1:-} == post ]] || exit 0
+HELPER=${helper}
+NODE=${node}
+[[ -x \$HELPER && -r \$NODE ]] || exit 0
+[[ \$(cat "\$NODE" 2>/dev/null || true) == N ]] || exit 0
+
+"\$HELPER" on
+"\$HELPER" off
+EOF
+}
+
 # Run the helper one way and prove the node moved. Not folded into
 # verify_lizard_helper because both directions need identical treatment, and a
 # copy-pasted second half is how the two drift.
@@ -5880,6 +5928,7 @@ stage_lizard_mode() {
   assert_ours_or_absent "$LIZARD_DROPIN" "something else"
   assert_ours_or_absent "$LIZARD_RESTORE_UNIT" "something else"
   assert_ours_or_absent "$LIZARD_SUDOERS" "another package's sudoers drop-in"
+  assert_ours_or_absent "$LIZARD_SLEEP_HOOK" "something else"
 
   # A drop-in for a unit that does not exist is inert: installed, valid, and
   # doing nothing. stage-input-mapper runs immediately before this one in
@@ -5961,6 +6010,17 @@ EOF
     fail "could not render the lizard-mode drop-in"
   $SUDO install -m 0644 -o root -g root "$tmp" "$LIZARD_DROPIN" ||
     fail "could not install ${LIZARD_DROPIN}"
+  rm -f "$tmp"
+
+  # --- 5. the systemd-sleep resume hook ---
+  log "installing the systemd-sleep resume hook: ${LIZARD_SLEEP_HOOK}"
+  $SUDO install -d -m 0755 -o root -g root "$(dirname "$LIZARD_SLEEP_HOOK")" ||
+    fail "could not create $(dirname "$LIZARD_SLEEP_HOOK")"
+  tmp=$(mktemp) || fail "mktemp failed"
+  render_lizard_sleep_hook "$helper" "$node" >"$tmp" ||
+    fail "could not render the lizard-mode sleep hook"
+  $SUDO install -m 0755 -o root -g root "$tmp" "$LIZARD_SLEEP_HOOK" ||
+    fail "could not install ${LIZARD_SLEEP_HOOK}"
   rm -f "$tmp"
 
   # A drop-in on disk is not a drop-in systemd has read.
