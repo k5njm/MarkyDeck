@@ -1,170 +1,155 @@
-<p align="center">
-  <img src="docs/images/logo.png" width="128" height="128" alt="Pizzarchy logo">
-</p>
+# MarkyDeck
 
-<h1 align="center">MarkyDeck</h1>
+**A secure, voice-first Omarchy (Arch + Hyprland) + Valve Gaming Mode OS image for Steam Deck (LCD `Jupiter` & OLED `Galileo`).**
 
-<p align="center">
-  <strong>Omarchy (Arch + Hyprland) + Valve Gaming Mode for Steam Deck (LCD &amp; OLED).</strong><br>
-  Forked from <a href="https://github.com/villenull/Pizzarchy">villenull/Pizzarchy</a> — full credit to <code>villenull</code> and the <a href="https://omarchy.org">Omarchy</a> team.
-</p>
+[![Releases](https://img.shields.io/github/v/release/k5njm/MarkyDeck?include_prereleases&label=release&color=B45309)](https://github.com/k5njm/MarkyDeck/releases)
+![Steam Deck LCD + OLED](https://img.shields.io/badge/Steam%20Deck-LCD%20%2B%20OLED-1A9FFF?logo=steamdeck&logoColor=white)
+![Controller-only install](https://img.shields.io/badge/install-controller%20only-17A673)
+[![MIT license](https://img.shields.io/badge/license-MIT-2EA44F)](LICENSE)
 
-> **MarkyDeck changelog (`k5njm/MarkyDeck` — departures from `villenull/Pizzarchy`):**
-> - **Steam Deck LCD (`Jupiter`) + OLED (`Galileo`) support:** Widened installer wipe gates (`omarchy-deck-early`, `deck-form.sh`) to accept both `Galileo` (OLED) and `Jupiter` (LCD) Valve hardware while continuing to block non-Deck machines and USB drives.
-> - **Real-hardware & rolling-Arch fixes:** Aligned early-stage `root_size` down to a 1 MiB boundary in `omarchy-deck-early` (fixing `Partition is misaligned` on real NVMe/SD drives) and updated `00-root-image-pr145.patch` for newer `archinstall` (`sanity_check` without `offline=True`, `_prepare_fs_type(fs_type)`).
-> - **Interactive & microSD install fix (upstream PR #14):** Gated the cidata-only check in `deck-install-invocation.patch` on `OMARCHY_UI_INTERACTIVE=no` and added persistent pre-install logging to `/var/log/omarchy-deck-{early,form}.log`.
-> - **Gaming Mode update protection (upstream Issue #16):** Ensured `IgnorePkg = gamescope` under `[options]` in `/etc/pacman.conf` and `10-valve-repos.hook` so `omarchy-update` (`pacman -Syu`) and `omarchy refresh pacman` (`pacman -Syyuu`) do not replace Valve's `jupiter-staging/gamescope` with Arch's bare `extra/gamescope`.
-> - **Hosted GitHub Actions CI & fast ISO releases:** Switched `iso-build` to `ubuntu-latest`, parallelized `shellcheck` and bash unit tests (~2x faster), added split-part GitHub Release publishing (`markydeck-<date>-<sha>-x86_64.iso` via Fastly CDN), and enabled biweekly scheduled builds (1st & 15th).
-> - **Handheld installer UX:** Wi-Fi passphrase entry is visible in plaintext, **Install Omarchy pre-installs** and **Install Steam** default to **Yes**, and the early-install failure menu includes a controller-accessible **View log** option for `/var/log/omarchy-deck-early.log`.
+> Forked from [`villenull/Pizzarchy`](https://github.com/villenull/Pizzarchy) — full credit to `villenull` and the [Omarchy](https://omarchy.org) team.
 
-<p align="center">
-  <a href="https://github.com/k5njm/MarkyDeck/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/k5njm/MarkyDeck?include_prereleases&label=release&color=B45309"></a>
-  <img alt="Steam Deck LCD + OLED" src="https://img.shields.io/badge/Steam%20Deck-LCD%20%2B%20OLED-1A9FFF?logo=steamdeck&logoColor=white">
-  <img alt="Controller-only install" src="https://img.shields.io/badge/install-controller%20only-17A673">
-  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-2EA44F"></a>
-</p>
+[Roadmap](docs/MARKYDECK-ROADMAP.md) · [Requirements](#what-you-need) · [Install](#install) · [Autonomous Provisioning](#autonomous-provisioning-markydecktoml) · [Controls](#desktop-mode-controls) · [Voice](#offline-voice-dictation--os-commands) · [Recovery](#recovery)
 
-<p align="center">
-  <a href="docs/MARKYDECK-ROADMAP.md"><strong>Roadmap</strong></a> ·
-  <a href="#what-you-need">Requirements</a> ·
-  <a href="#install">Install</a> ·
-  <a href="#what-you-get">What you get</a> ·
-  <a href="#controls-applicable-in-desktop-mode-only">Controls</a> ·
-  <a href="#recovery">Recovery</a>
-</p>
+![Omarchy desktop running on a Steam Deck](docs/images/hero-desktop.png)
 
-<p align="center">
-  <img src="docs/images/hero-desktop.png" width="900" alt="Omarchy's desktop running on a Steam Deck">
-</p>
-
-The name is *pizza + Omarchy*. **Hot and ready in about five minutes! Easy as Pizza(rchy) pie.**
-
-Feels exactly like SteamOS except the desktop is [Omarchy](https://omarchy.org) with a Steam-like on-screen keyboard (bring it up using STEAM+X). Installation is driven entirely by the Deck's buttons and trackpads. Credit goes to the Omarchy team! This is essentially a Quattro ISO slightly modified to be more deck friendly and comes with a few off-the-shelf modifications (e.g., on-screen keyboard).
-
-Deck behaves like it always did as turning your Deck on lands you in Gaming Mode and power button puts the Deck to sleep/wake. The difference is **Desktop Mode**, which now drops you into an Omarchy/Hyprland desktop. Use the QAM button and menu to go back to Gaming Mode.
+MarkyDeck boots straight into **Valve's SteamOS Gaming Mode** just like a stock Steam Deck, with short-press power-button sleep/wake and full Steam library support. Switching to **Desktop Mode** drops you into a full **[Omarchy](https://omarchy.org) (Arch + Hyprland)** workstation engineered for handheld use without a keyboard: offline voice dictation, spoken OS commands, controller-driven window & clipboard management, an on-screen keyboard with haptics, and LUKS2 + TPM 2.0 full-disk encryption with Android-style touch PIN pads.
 
 ---
 
-## What you need
+## Key Features
 
-| | |
-|---|---|
-| **A Steam Deck OLED** | Verified on OLED. **Not tested on the LCD model.** |
-| **A USB stick, 8 GB or larger** | [Ventoy](https://www.ventoy.net) is the tested path |
-| **An internet connection** | **Required during install.** Steam is downloaded from Valve as part of setup, and the installer will not continue without a connection. Wi-Fi or a dock's ethernet both work. |
-| **About twenty minutes** | And a Deck you are willing to erase — see below |
-
-⚠️ **This wipes the device.** It is not dual-boot, and there is no undo inside
-the installer. Back up anything you care about, including saves that are not on
-Steam Cloud. Getting back to stock SteamOS means Valve's official recovery
-image — see [Recovery](#recovery).
+- **Steam Deck LCD (`Jupiter`) & OLED (`Galileo`) support:** Hardware-verified on 1st-gen LCD (`Jupiter`) and OLED (`Galileo`), including `acp5x` and `sof-nau8821-max` audio DSP, power-button sleep/wake, and deep-suspend controller resume protection.
+- **Gaming Mode + Omarchy Desktop Mode:** Limine bootloader with `linux-omarchy`, Valve's `jupiter-staging/gamescope` protected via `IgnorePkg = gamescope` so `pacman -Syu` and `omarchy update` never break Gaming Mode, and one-tap return to Gaming Mode from the Omarchy menu (`QAM ⋯`).
+- **Controller-only install & autonomous `markydeck.toml` provisioning:** Install interactively using only Deck controls, or drop a [`markydeck.toml`](markydeck.example.toml) onto your Ventoy USB drive (or `CIDATA` volume) for a zero-prompt, repeatable install with zero ISO rebuilds.
+- **LUKS2 + TPM 2.0 + Touch PIN Pads:** Hardware TPM 2.0 enrollment (`systemd-cryptenroll --tpm2-with-pin=yes`) paired with a zero-dependency C framebuffer 3×4 touch PIN pad in initramfs and a matching Quickshell touch PIN lock screen on wake/idle.
+- **100% Offline Voice Dictation & OS Voice Commands:** Powered by NVIDIA Parakeet TDT 0.6B v3 (int8 via `sherpa-onnx`, ~475ms on CPU). Hold `☰` to dictate text anywhere, or hold `R5` to pull up the live command sheet and speak OS commands (workspaces, window control, dynamic fuzzy `.desktop` app launching, reminders, clipboard, and user aliases).
+- **Persistent microSD automount & curated app bundles:** Automatic `/run/media/mmcblk0p1` mount with Steam `libraryfolders.vdf` registration, plus `markydeck-apps` bundles (`ai-agents`, `dev`, `comms`, `browsers`, `voice`).
 
 ---
 
-## What you get
+## What You Need
 
-**Gaming Mode.** Same gamescope session, same library, same controller behaviour.
+| Requirement | Notes |
+| --- | --- |
+| **Steam Deck (LCD or OLED)** | Verified on 1st-gen LCD (`Jupiter`) and OLED (`Galileo`). Non-Deck machines and USB target disks are blocked by installer safety gates. |
+| **USB drive (8 GB+)** | [Ventoy](https://www.ventoy.net) is the tested path — copy the `.iso` (and optional `markydeck.toml`) straight onto the Ventoy partition. |
+| **Internet connection** | Required if installing Steam / Gaming Mode (Steam is downloaded from Valve during setup rather than redistributed). |
+| **~15–20 minutes** | And a Deck you are ready to wipe. |
 
-**Desktop.** Full Omarchy: Hyprland, Waybar, the whole environment, tuned for the Deck's panel and gamepad. Press STEAM+X to bring up the on-screen keyboard.
-
-**Install from the Deck.** Every screen is A / B / D-pad / trackpads, including typing your Wi-Fi password on an on-screen keyboard drawn right on the console.
-
-**Boots straight into Gaming Mode.** Steam is installed *and updated* during setup.
-
-![Desktop Mode: the apps menu, a terminal, and the on-screen keyboard driven by the trackpads](docs/images/desktop-demo.gif)
-
-![Back to Gaming Mode: the Omarchy menu, System, and Steam comes up](docs/images/gaming-switch.gif)
-
-![fastfetch on an installed Deck (a 4.0.0-era build, on Valve's Neptune kernel): Hyprland, Omarchy 4.0](docs/images/desktop-fastfetch.png)
+> **Warning:** MarkyDeck replaces the internal drive (or selected microSD target) — it is not dual-boot. Back up anything not on Steam Cloud. Returning to stock SteamOS uses Valve's official Steam Deck Recovery Image (see [Recovery](#recovery)).
 
 ---
 
 ## Install
 
-1. **Get the image.**
-
-   **[pizzarchy-omarchy-4.0.4-2026-09-20-x86_64.iso](https://archive.org/details/pizzarchy-2026.09.20-4.0.4)** — 6.2 GB, from the Internet Archive.
-
-   Tested and accepted by the operator on the project's own Deck OLED on 2026-09-20 — one machine, by eye. No clean-reinstall run or full hardware matrix is claimed; the build-side evidence is in the [release notes](https://github.com/villenull/Pizzarchy/releases/tag/v2026.09.20-4.0.4).
-
-   ```
-   sha256  2fa7a02031185615f41dd12ec078e136a749edd40a591a6f9930ee1f7d25f814
-   ```
-
-   Check it before you install — a truncated download looks like a bad ISO:
-
-   ```bash
-   sha256sum pizzarchy-omarchy-4.0.4-2026-09-20-x86_64.iso
-   ```
-
-   **Prerelease, not yet tested on hardware:** [`v2026.09.24-fast-install-v2`](https://github.com/villenull/Pizzarchy/releases/tag/v2026.09.24-fast-install-v2). It asks which drive to use (internal SSD or microSD), whether you want Omarchy's pre-installs and Steam, downloads Steam with a progress bar, and installs while you answer. It passed every combination in a VM. It is split into four parts; the release notes show how to join and check them.
-
-2. **Write it to a USB stick.** [Ventoy](https://www.ventoy.net) gets installed onto the stick once; after that you copy `.iso` files onto it like ordinary files, and it boots to a menu listing whatever you have dropped there.
-
-3. **Boot it.** Hold **Volume Down + Power** until the boot menu appears, then pick the USB stick.
-
-4. **Follow the screens.** Keyboard layout, Wi-Fi, your account, then the disk. Note the Ventoy splash screen is rotated (no fix).
-
-5. **Wait.** Reboots when finished, and comes up in Gaming Mode.
-
-![Picking a Wi-Fi network. There is no skip — the install needs a connection](docs/images/install-02-wifi.png)
-
-![Typing a username on the on-screen keyboard, driven by the trackpads](docs/images/install-03-osk-username.png)
-
-![The point of no return](docs/images/install-04-confirm.png)
-
-![Installing](docs/images/install-05-progress.png)
+1. **Download the latest release ISO** from **[GitHub Releases](https://github.com/k5njm/MarkyDeck/releases)** (biweekly automated builds + release tags, distributed as split parts over Fastly CDN with SHA-256 verification). Follow the release notes to join and verify the `.iso`.
+2. **Copy to a Ventoy USB stick** (and optionally place a rendered `markydeck.toml` right beside the `.iso` for unattended provisioning).
+3. **Boot the USB drive:** Power off, hold **Volume Down + Power** until the boot menu appears, and select the USB stick.
+4. **Install:** Follow the controller-driven prompts (or let `markydeck.toml` run automatically). When finished, the Deck reboots into Gaming Mode (unlocking via the initramfs touch PIN pad if LUKS2 is enabled).
 
 ---
 
-## Controls (applicable in Desktop Mode only)
+## Autonomous Provisioning (`markydeck.toml`)
 
-| | |
-|---|---|
-| **STEAM + X** | on-screen keyboard |
-| **STEAM + Y** | close the focused window |
-| **STEAM + A** | default browser |
-| **STEAM + B** | terminal |
-| **STEAM + left stick** ↕ | screen brightness, same as a stock Deck — hold to ramp |
-| **STEAM + right stick** ↔ | switch workspace 1…5 one at a time, one per flick — empty workspaces included, no wrapping: left from 1 and right from 5 do nothing |
-| **A** / **B** | confirm / back |
-| **L2** / **R2** | left / right trackpad click |
-| **STEAM** | apps menu |
-| **QAM** (the ⋯ button) | the Omarchy menu |
+See [`markydeck.example.toml`](markydeck.example.toml) for all supported keys:
+
+- **Identity & disk:** `target` (`nvme` / `microsd`), `username`, `password_hash`, `hostname`, `timezone`, `keymap`, `locale`
+- **Network & remote access:** `wifi_ssid` / `wifi_psk` (pre-seeds `/var/lib/iwd/`), `enable_ssh`, `ssh_authorized_keys`, `tailscale_authkey`, `tailscale_ssh`
+- **Security:** `luks_enabled`, `luks_passphrase`, `luks_tpm2_pin`
+- **MarkyDeck options:** `preinstalls`, `gaming`, `microsd_automount`, `voice_enabled`, `default_agent`, `bundles`
+
+Keep personal secrets out of public repos — render your personal template (e.g., via 1Password `op read`) directly to your Ventoy partition right before installing.
 
 ---
 
-## What's supported
+## Desktop Mode Controls
 
-| | |
-|---|---|
-| Kernel | `linux-omarchy`, the kernel Omarchy 4.0.4 ships and installs itself |
-| Boot | Limine, booting to Gaming Mode by default |
-| Gaming Mode | gamescope, stock behaviour, Steam already installed and up to date |
-| Desktop Mode | Omarchy / Hyprland, reachable from the Steam menu |
-| Touchscreen | works in Desktop Mode |
-| Suspend / wake | power button |
-| Display | brightness control, correct panel rotation |
-| Audio | speakers and headphones, Valve's DSP |
-| Wi-Fi | in the installer and on the installed system |
-| Controller | full navigation, plus an on-screen keyboard for text entry |
+Press **`R5`** (quick tap) anytime in Desktop Mode to pin/toggle the floating cheat sheet.
+
+### Voice & Back Paddles
+
+| Control | Action |
+| --- | --- |
+| **`☰` (Start) Hold** | Push-to-Talk offline voice dictation (types into focused app) |
+| **`☰` (Start) Triple-tap** | Toggle hands-free latched voice dictation |
+| **`R5` Hold** | Open live command overlay + **OS Voice Command Mode** (release to execute) |
+| **`R5` Quick tap** | Pin / close the floating Controls & Voice Commands cheat sheet |
+| **`R4`** | Instant screenshot → `~/Screenshots/latest.png` + clipboard |
+| **`L4`** | Maximize / zoom active window |
+| **`L5`** | Cycle focus to next window |
+
+### Menus, Apps & Clipboard
+
+| Control | Action |
+| --- | --- |
+| **`STEAM` (tap)** | Omarchy Apps launcher |
+| **`QAM` (`⋯`)** | Omarchy Menu (themes, settings, **Return to Gaming Mode**) |
+| **`STEAM + X`** | On-Screen Keyboard (dual trackpads + triggers with haptics) |
+| **`STEAM + B`** | Default terminal |
+| **`STEAM + A`** | Default web browser |
+| **`STEAM + Y`** | Close focused window |
+| **`STEAM + L1`** | Universal Copy (`Ctrl+Shift+C` in terminals, `Ctrl+C` elsewhere) |
+| **`STEAM + R1`** | Universal Paste (`Ctrl+Shift+V` in terminals, `Ctrl+V` elsewhere) |
+| **`STEAM + ⧉` (Select)** | Omarchy Clipboard History (tap/Enter auto-pastes) |
+
+### Navigation & Hardware
+
+| Control | Action |
+| --- | --- |
+| **Right Trackpad** | Mouse pointer |
+| **`R2` / `L2`** | Left click / Right click |
+| **D-Pad / Left Stick** | Arrow keys |
+| **`A` / `B` / `X` / `Y`** | Enter / Esc / Backspace / Space |
+| **`L1` / `R1`** | Page Up / Page Down |
+| **`STEAM + Right Stick ↔`** | Switch workspace (`1–5`) |
+| **`STEAM + Left Stick ↕`** | Screen brightness (hold to ramp) |
+| **Power Button** | Sleep / wake (with automatic `hid_steam` lizard-mode resume hook) |
 
 ---
 
-## Building it yourself
+## Offline Voice Dictation & OS Commands
 
-Needs Docker and ~40 minutes. The finished `.iso` lands in the build's `release/` directory with its sha256. Build refuses to proceed if any of its guards fail.
+Both dictation (`☰`) and OS commands (`R5`) share one offline **Parakeet TDT 0.6B v3 int8** daemon (`markydeck-voice.service`) with zero cloud calls.
+
+- **OS Voice Commands (`markydeck-voice-router`):** Deterministic sub-10ms matching with no LLM latency:
+  - **Workspaces & windows:** *"workspace 1–5"*, *"next/previous workspace"*, *"move window to 3"*, *"maximize"*, *"fullscreen"*, *"next window"*, *"split"*, *"float"*, *"close window"*
+  - **Apps (focus if open, or launch):** *"firefox"*, *"zulip"*, *"herdr"*, *"code"*, *"terminal"*, *"files"*, *"apps"*, *"menu"*, *"emojis"*, *"screensaver"*, plus **dynamic fuzzy `.desktop` discovery** for any installed app (*"open `<app>`"*)
+  - **Clipboard & capture:** *"copy"*, *"paste"*, *"clipboard"*, *"screenshot"*
+  - **System & reminders:** *"night light"*, *"brighter/dimmer"*, *"volume up/down/mute"*, *"remind me in 15 minutes `<msg>`"* (or *"remind me to `<msg>` in 15 minutes"*), *"lock screen"*, *"sleep"*, *"gaming mode"*, *"cancel"*
+- **Personal voice aliases:** Add custom spoken shortcuts or URLs in `~/.config/markydeck/voice-aliases.json` (never committed to the repo).
+- **Transcript audit log:** Every `R5` attempt logs locally to `~/.local/state/markydeck/voice-commands.jsonl`. Run `markydeck-voice-router --audit` to review hit rate and recent misses.
+
+---
+
+## Building It Yourself
+
+Requires Docker and ~20–40 minutes (or trigger the hosted GitHub Actions workflow `.github/workflows/ci.yml`):
 
 ```bash
-git clone --recursive https://github.com/villenull/Pizzarchy
-cd Pizzarchy
+git clone --recursive https://github.com/k5njm/MarkyDeck
+cd MarkyDeck
 iso/bin/build
 ```
+
 ---
 
-## Reporting a bug
+## Repository Layout
 
-Open an issue. The most useful thing you can attach is the install record, which already carries a per-step status:
+| Path | Purpose |
+| --- | --- |
+| `src/` | Shipped to the Deck — session layer (`deck-session.sh`), input mapper & OSK (`deck-input-mapper.py`), MarkyDeck tools (`src/markydeck/`), and runtime patches |
+| `iso/` | ISO build entrypoint (`iso/bin/build`), upstream Omarchy submodule, overlay, `markydeck-toml-apply`, and `omarchy-deck` `PKGBUILD` |
+| `test/unit/` | Fast lint & unit suites (run in CI on every push) |
+| `test/vm/` | Automated QEMU install & boot-chain suites |
+| `tools/` | Dev-machine helpers (never shipped) |
+| `docs/` | Roadmap (`docs/MARKYDECK-ROADMAP.md`), recovery guide, design docs, and engineering findings |
+
+---
+
+## Reporting a Bug
+
+Open an issue and include your per-step install record if relevant:
 
 ```bash
 cat /var/log/omarchy-deck-install.json
@@ -174,47 +159,12 @@ cat /var/log/omarchy-deck-install.json
 
 ## Recovery
 
-This install replaces SteamOS. To go back, use **Valve's official Steam Deck Recovery Image** — see [`docs/RECOVERY.md`](docs/RECOVERY.md) for the exact steps, including restoring the stock partition layout.
+To return to stock SteamOS, flash **Valve's official Steam Deck Recovery Image** — see [`docs/RECOVERY.md`](docs/RECOVERY.md) for step-by-step instructions.
 
 ---
 
-## How it works
+## License & Attribution
 
-A fork of Omarchy's own installer with a Steam Deck overlay: a controller-driven form layer over the install screens, an input mapper that turns the gamepad into keyboard events (including an on-screen keyboard drawn on the console), Valve's gamescope and audio DSP, and a session layer that preserves gamescope while adding a route to the Omarchy desktop.
+**An independent project. Not affiliated with, endorsed by, or supported by Valve or Omarchy/Basecamp.** "Steam Deck" and "Omarchy" are used descriptively.
 
-The ISO carries a complete package mirror — around 1,300 packages — so the system itself installs from the USB stick rather than over the network. That is why the install is quick and does not fall over on a slow connection. The internet requirement is for **Steam specifically**, which is downloaded from Valve during setup rather than redistributed here.
-
-| Path | What lives there |
-|---|---|
-| `src/` | Shipped to the Deck — kernel/boot automation, session layer, input mapper |
-| `iso/` | The ISO build: upstream submodule, our overlay, the build entrypoint |
-| `tools/` | Dev-machine tooling, never shipped |
-| `test/unit/` | Fast suites, no VM needed — run in CI on every push |
-| `test/vm/` | QEMU suites: install harness, kernel/hook/idempotency, gamepad |
-| `docs/` | Design docs, research findings, and the full engineering record |
-
-`docs/PROGRESS.md` is the working notebook.
-
----
-
-## Prior art
-
-`28allday/deckshift`, `omarchy-deck-iso` and `omasteam` are the closest neighbors. Bazzite and ChimeraOS solve Deck hardware, but not Omarchy.
-
----
-
-## Contributing
-
-`docs/START-HERE.md` is the entry point, and `docs/ROADMAP.md` has the plan. If you are using Claude Code, the whole opening prompt is:
-
-```
-Read docs/START-HERE.md and begin.
-```
-
----
-
-## License and affiliation
-
-**An independent project. Not affiliated with, endorsed by, or supported by Basecamp or Valve.** "Omarchy" and "Steam Deck" are used descriptively, to say what this installs and what it runs on.
-
-MIT — see [LICENSE](LICENSE). Omarchy and its `linux-omarchy` kernel, SteamOS, gamescope, and Valve's firmware packages are covered by their own licenses.
+Forked from [`villenull/Pizzarchy`](https://github.com/villenull/Pizzarchy). MIT License — see [LICENSE](LICENSE). Omarchy, `linux-omarchy`, SteamOS, `gamescope`, and Valve firmware packages remain under their respective licenses.
