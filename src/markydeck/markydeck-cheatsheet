@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
-# Toggle the floating MarkyDeck Controls cheat-sheet window (bound to R5).
+# Manage the floating MarkyDeck Controls & Voice Commands overlay (bound to R5).
+# Subcommands:
+#   toggle (default)  Toggle overlay open/closed
+#   open              Open overlay if not already open
+#   close             Close overlay if open
+#   is-open           Exit 0 if overlay is open, 1 otherwise
 set -euo pipefail
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
@@ -8,60 +13,81 @@ if [[ -z ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
   export HYPRLAND_INSTANCE_SIGNATURE
 fi
 if [[ -z ${WAYLAND_DISPLAY:-} ]]; then
-  WAYLAND_DISPLAY=$(basename "$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -name 'wayland-*' ! -name '*.lock' | sort | head -n 1)")
+  WAYLAND_DISPLAY=$(basename "$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -name 'wayland-*' ! -name '*.lock' | sort | head -n 1)" 2>/dev/null || true)
   export WAYLAND_DISPLAY
 fi
 
-if pkill -f 'foot --app-id=markydeck-cheatsheet' >/dev/null 2>&1; then
-  exit 0
-fi
+MATCH='foot --app-id=markydeck-cheatsheet'
+cmd="${1:-toggle}"
 
-foot --app-id=markydeck-cheatsheet --title="MarkyDeck Controls" -o pad=16x12 -e bash -c '
+is_open() {
+  pgrep -f "$MATCH" >/dev/null 2>&1
+}
+
+close_sheet() {
+  pkill -f "$MATCH" >/dev/null 2>&1 || true
+}
+
+open_sheet() {
+  if is_open; then
+    return 0
+  fi
+  foot --app-id=markydeck-cheatsheet --title="MarkyDeck Commands & Controls" -o pad=14x10 -e bash -c '
 cat <<'\''EOF'\''
-  __  __            _          ____            _
- |  \/  | __ _ _ __| | ___   _|  _ \  ___  ___| | __
- | |\/| |/ _` | '\''__| |/ / | | | | | |/ _ \/ __| |/ /
- | |  | | (_| | |  |   <| |_| | |_| |  __/ (__|   <
- |_|  |_|\__,_|_|  |_|\_\\__, |____/ \___|\___|_|\_\
-                         |___/
+  MARKYDECK — HOLD R5 TO SPEAK A COMMAND  |  QUICK TAP R5 TO PIN/CLOSE
 
-  VOICE INPUT (Parakeet v3 — 100% offline)
-    ☰ (Start) Hold          Push-to-Talk (release to type)
-    ☰ (Start) Triple-tap    Toggle hands-free latched dictation
+  VOICE COMMANDS (Hold R5, speak, release)
+    Apps:       "firefox" · "zulip" · "herdr" · "code" · "terminal" · "files"
+                "apps" (Apps Menu) · "menu" (Omarchy) · "emojis"
+    Workspaces: "workspace 1..5" · "next / previous workspace"
+                "move window to 1..5"
+    Windows:    "maximize" · "fullscreen" · "next window" · "split" · "float"
+                "close window"
+    Clipboard:  "copy" · "paste" · "clipboard" (history) · "screenshot"
+    System:     "night light" · "brighter / dimmer" · "volume up / down / mute"
+                "remind me in 15 minutes <msg>"
+                "lock screen" · "sleep" · "gaming mode" · "cancel"
 
-  CLIPBOARD (Universal — terminal & GUI apps)
-    STEAM + L1              Copy  (foot terminal also auto-copies on highlight)
-    STEAM + R1              Paste
-    STEAM + ⧉ (Select)      Clipboard History (tap/Enter auto-pastes)
+  VOICE DICTATION (Types into active app — Parakeet v3 offline)
+    ☰ (Start) Hold          Push-to-Talk    |  Triple-tap: Latch on/off
 
-  BACK PADDLES
-    L4 (upper left)         Zoom / Maximize active window
-    L5 (lower left)         Cycle focus to next window
-    R4 (upper right)        Screenshot -> ~/Screenshots/latest.png
-    R5 (lower right)        Toggle this Cheat Sheet
+  BACK PADDLES                              CLIPBOARD CHORDS
+    L4  Maximize / Zoom window                STEAM + L1   Universal Copy
+    L5  Cycle next window                     STEAM + R1   Universal Paste
+    R4  Screenshot -> latest.png              STEAM + ⧉    Clipboard History
+    R5  Hold: Voice Command / Tap: Help       foot term auto-copies selection
 
-  WORKSPACES (STEAM + Right Stick ↔)
-    WS 1: Herdr / Terminal  WS 2: Zulip  WS 3: Firefox  WS 4: VSCodium
+  APPS, WINDOWS & HARDWARE
+    STEAM tap: Apps   QAM ⋯: Omarchy Menu   STEAM+X: OSK   STEAM+Y: Close
+    STEAM+B: Term     STEAM+A: Browser      R2/L2: Left/Right Click
+    STEAM + R-Stick ↔: Workspaces (1..5)    STEAM + L-Stick ↕: Brightness
+    WS 1: Herdr   WS 2: Zulip   WS 3: Firefox   WS 4: VSCodium
 
-  APPS & WINDOWS (Desktop Mode)
-    STEAM (tap)             Apps Menu
-    QAM (⋯)                 Omarchy Menu (return to Gaming Mode)
-    STEAM + B               Terminal
-    STEAM + A               Web Browser
-    STEAM + Y               Close Focused Window
-    STEAM + X               On-Screen Keyboard (OSK)
-
-  NAVIGATION & HARDWARE
-    Right Trackpad          Mouse pointer
-    R2 / L2                 Left / Right click
-    D-Pad / Left Stick      Arrow keys
-    A / B / X / Y           Enter / Esc / Backspace / Space
-    L1 / R1                 Page Up / Page Down
-    STEAM + Left Stick ↕    Screen Brightness
-    STEAM + Right Stick ↔   Switch Workspace (1..5)
-    Power Button            Sleep / Wake
-
-  Press R5, B, Esc, or Enter to close.
+  Tap R5, B, Esc, or Enter to close.
 EOF
 read -rsn1
-' &
+' >/dev/null 2>&1 &
+}
+
+case "$cmd" in
+  is-open)
+    is_open
+    ;;
+  close)
+    close_sheet
+    ;;
+  open)
+    open_sheet
+    ;;
+  toggle)
+    if is_open; then
+      close_sheet
+    else
+      open_sheet
+    fi
+    ;;
+  *)
+    printf 'usage: markydeck-cheatsheet [toggle|open|close|is-open]\n' >&2
+    exit 2
+    ;;
+esac

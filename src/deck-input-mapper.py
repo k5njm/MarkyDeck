@@ -507,6 +507,8 @@ MENU_ACTIONS: dict[str, list[str]] = {
     "emoji": [EMOJI_MENU],
     "voice-ptt-down": [_resolve_markydeck_bin("markydeck-voice-ctl") or "markydeck-voice-ctl", "ptt-down"],
     "voice-ptt-up": [_resolve_markydeck_bin("markydeck-voice-ctl") or "markydeck-voice-ctl", "ptt-up"],
+    "voice-cmd-down": [_resolve_markydeck_bin("markydeck-voice-ctl") or "markydeck-voice-ctl", "cmd-down"],
+    "voice-cmd-up": [_resolve_markydeck_bin("markydeck-voice-ctl") or "markydeck-voice-ctl", "cmd-up"],
     "cheatsheet": [_resolve_markydeck_bin("markydeck-cheatsheet") or "markydeck-cheatsheet"],
     "screenshot": [_resolve_markydeck_bin("markydeck-screenshot") or "markydeck-screenshot"],
     "window-zoom": ["hyprctl", "dispatch", 'hl.dsp.window.fullscreen({ mode = "maximized" })'],
@@ -2331,10 +2333,17 @@ class Mapper:
                 if value == 1:
                     self.pending_actions.append("screenshot")
                 return []
-            if code == getattr(e, "BTN_GRIPR2", 551) and _resolve_markydeck_bin("markydeck-cheatsheet"):
-                if value == 1:
-                    self.pending_actions.append("cheatsheet")
-                return []
+            if code == getattr(e, "BTN_GRIPR2", 551):
+                if _resolve_markydeck_bin("markydeck-voice-ctl"):
+                    if value == 1:
+                        self.pending_actions.append("voice-cmd-down")
+                    elif value == 0:
+                        self.pending_actions.append("voice-cmd-up")
+                    return []
+                if _resolve_markydeck_bin("markydeck-cheatsheet"):
+                    if value == 1:
+                        self.pending_actions.append("cheatsheet")
+                    return []
             if code == getattr(e, "BTN_GRIPL", 548):
                 if value == 1:
                     self.pending_actions.append("window-zoom")

@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""MarkyDeck OS Voice Command Router.
+
+Deterministic, sub-10ms intent matcher for offline Parakeet TDT v3 transcripts
+triggered from R5 (Command Mode). Routes spoken OS commands to Hyprland Lua
+dispatchers and Omarchy/MarkyDeck actions instead of typing into the active app.
+
+Usage:
+  markydeck-voice-router "<transcript>"
+  markydeck-voice-router --dry-run "<transcript>"   # prints JSON match only
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+
+WORD_NUMBERS: dict[str, int] = {
+    "one": 1, "won": 1, "first": 1,
+    "two": 2, "to": 2, "too": 2, "second": 2,
+    "three": 3, "third": 3,
+    "four": 4, "for": 4, "fourth": 4,
+    "five": 5, "fifth": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40,
+    "forty-five": 45, "sixty": 60,
+}
+
+
+@dataclass(frozen=True)
+class CommandMatch:
+    label: str
+    icon: str
+    argv: list[str]
+    cancel: bool = False
+
+
+def normalize(text: str) -> str:
+    cleaned = text.strip().lower()
+    cleaned = re.sub(r"[^a-z0-9\s'-]+", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+def _parse_int(token: str) -> int | None:
+    if token.isdigit():
+        return int(token)
+    return WORD_NUMBERS.get(token)
+
+
+def _resolve_bin(name: str) -> str:
+    for d in (os.path.expanduser("~/.local/bin"), "/usr/local/bin"):
+        cand = os.path.join(d, name)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return shutil.which(name) or name
+
+
+def match_command(transcript: str) -> CommandMatch | None:
+    norm = normalize(transcript)
+    if not norm:
+        return None
+
+    # --- Explicit cancel ---
+    if re.fullmatch(r"(?:cancel|never\s*mind|nevermind|dismiss|nothing|stop|abort)", norm):
+        return CommandMatch(label="Cancelled", icon="󰜺", argv=[], cancel=True)
+
+    # --- Reminders: "remind me in 15 minutes [to] check laundry" ---
+    m = re.match(
+        r"^(?:set\s+a\s+)?remind(?:er)?(?:\s+me)?\s+in\s+([a-z0-9-]+)\s+"
+        r"(minutes?|mins?|hours?|hrs?)\b(?:\s+(?:to|about|for))?\s*(.*)$",
+        norm,
+    )
+    if m:
+        amount = _parse_int(m.group(1))
+        unit = m.group(2)
+        msg = m.group(3).strip()
+        if amount and amount > 0:
+            minutes = amount * 60 if unit.startswith(("hour", "hr")) else amount
+            argv = ["omarchy-reminder", str(minutes)]
+            if msg:
+                argv.append(msg[0].upper() + msg[1:])
+            label = f"Reminder in {minutes}m" + (f": {msg[:30]}" if msg else "")
+            return CommandMatch(label=label, icon="󰂚", argv=argv)
+
+    # --- Move window to workspace 1..5 ---
+    m = re.match(
+        r"^(?:move|send)(?:\s+(?:this|active|current)?\s*window)?\s+(?:to\s+)?"
+        r"(?:workspace\s+)?([a-z0-9]+)$",
+        norm,
+    )
+    if m:
+        ws = _parse_int(m.group(1))
+        if ws is not None and 1 <= ws <= 5:
+            return CommandMatch(
+                label=f"Move to Workspace {ws}",
+                icon="󱂬",
+                argv=["hyprctl", "dispatch", f'hl.dsp.window.move({{ workspace = "{ws}", follow = true }})'],
+            )
+
+    # --- Switch workspace 1..5 ---
+    m = re.match(
+        r"^(?:(?:go|switch)\s+to\s+)?(?:workspace|desktop|space)\s+([a-z0-9]+)$",
+        norm,
+    )
+    if m:
+        ws = _parse_int(m.group(1))
+        if ws is not None and 1 <= ws <= 5:
+            return CommandMatch(
+                label=f"Workspace {ws}",
+                icon="󱂬",
+                argv=["hyprctl", "dispatch", f'hl.dsp.focus({{ workspace = "{ws}" }})'],
+            )
+
+    if re.fullmatch(r"(?:next|right)\s+(?:workspace|desktop|space)", norm):
+        return CommandMatch(
+            label="Next Workspace",
+            icon="󱂬",
+            argv=["hyprctl", "dispatch", 'hl.dsp.focus({ workspace = "m+1" })'],
+        )
+    if re.fullmatch(r"(?:previous|prev|last|left)\s+(?:workspace|desktop|space)", norm):
+        return CommandMatch(
+            label="Previous Workspace",
+            icon="󱂬",
+            argv=["hyprctl", "dispatch", 'hl.dsp.focus({ workspace = "m-1" })'],
+        )
+
+    # --- Window management ---
+    if re.fullmatch(r"(?:maximize|maximise|zoom|zoom\s+window|maximize\s+window|full\s*width)", norm):
+        return CommandMatch(
+            label="Maximize Window",
+            icon="󰊓",
+            argv=["hyprctl", "dispatch", 'hl.dsp.window.fullscreen({ mode = "maximized" })'],
+        )
+    if re.fullmatch(r"(?:full\s*screen|toggle\s+full\s*screen)", norm):
+        return CommandMatch(
+            label="Fullscreen",
+            icon="󰊓",
+            argv=["hyprctl", "dispatch", 'hl.dsp.window.fullscreen({ mode = "fullscreen" })'],
+        )
+    if re.fullmatch(r"(?:next|switch|cycle)\s+window", norm):
+        return CommandMatch(
+            label="Next Window",
+            icon="󰖯",
+            argv=["hyprctl", "dispatch", "hl.dsp.window.cycle_next()"],
+        )
+    if re.fullmatch(r"(?:toggle\s+)?(?:split|toggle\s+split|layout)", norm):
+        return CommandMatch(
+            label="Toggle Split",
+            icon="󰯌",
+            argv=["hyprctl", "dispatch", 'hl.dsp.layout("togglesplit")'],
+        )
+    if re.fullmatch(r"(?:toggle\s+)?float(?:ing)?(?:\s+window)?", norm):
+        return CommandMatch(
+            label="Toggle Float",
+            icon="󰖲",
+            argv=["hyprctl", "dispatch", 'hl.dsp.window.float({ action = "toggle" })'],
+        )
+    if re.fullmatch(r"close\s+(?:this\s+|active\s+|current\s+)?window|kill\s+window", norm):
+        return CommandMatch(
+            label="Close Window",
+            icon="󰅖",
+            argv=["hyprctl", "dispatch", "hl.dsp.window.close()"],
+        )
+
+    # --- Clipboard & Capture ---
+    if re.fullmatch(r"copy(?:\s+that|\s+text|\s+selection)?", norm):
+        return CommandMatch(
+            label="Copy",
+            icon="󰆏",
+            argv=[_resolve_bin("markydeck-clipboard"), "copy"],
+        )
+    if re.fullmatch(r"paste(?:\s+that|\s+text)?", norm):
+        return CommandMatch(
+            label="Paste",
+            icon="󰆒",
+            argv=[_resolve_bin("markydeck-clipboard"), "paste"],
+        )
+    if re.fullmatch(r"(?:open\s+|show\s+)?clipboard(?:\s+history|\s+manager)?", norm):
+        return CommandMatch(
+            label="Clipboard History",
+            icon="󰅌",
+            argv=["omarchy-menu-clipboard"],
+        )
+    if re.fullmatch(r"(?:take\s+(?:a\s+)?)?screen\s*shot", norm):
+        return CommandMatch(
+            label="Screenshot",
+            icon="󰹑",
+            argv=[_resolve_bin("markydeck-screenshot")],
+        )
+
+    # --- Apps & Menus (focus if open, or launch) ---
+    if re.fullmatch(r"(?:open\s+|new\s+|launch\s+)?terminal", norm):
+        return CommandMatch(label="Terminal", icon="󰆍", argv=["omarchy-launch-terminal"])
+    if re.fullmatch(r"(?:open\s+|switch\s+to\s+|go\s+to\s+|focus\s+)?(?:firefox|browser|web\s*browser)", norm):
+        return CommandMatch(
+            label="Firefox",
+            icon="󰈹",
+            argv=["omarchy-launch-or-focus", "firefox", "omarchy-launch-browser"],
+        )
+    if re.fullmatch(r"(?:open\s+|switch\s+to\s+|go\s+to\s+|focus\s+)?(?:zulip|z\s*look|chat)", norm):
+        return CommandMatch(
+            label="Zulip",
+            icon="󰭹",
+            argv=["omarchy-launch-or-focus", "Zulip", "uwsm-app -- zulip"],
+        )
+    if re.fullmatch(r"(?:open\s+|switch\s+to\s+|go\s+to\s+|focus\s+)?(?:herdr|herder)", norm):
+        return CommandMatch(
+            label="Herdr",
+            icon="󰚩",
+            argv=["omarchy-launch-or-focus", "herdr-app", "uwsm-app -- herdr-app"],
+        )
+    if re.fullmatch(r"(?:open\s+|switch\s+to\s+|go\s+to\s+|focus\s+)?(?:vs\s*code|vs\s*codium|codium|code|editor)", norm):
+        return CommandMatch(
+            label="VSCodium",
+            icon="󰨞",
+            argv=["omarchy-launch-or-focus", "codium", "uwsm-app -- codium"],
+        )
+    if re.fullmatch(r"(?:open\s+|launch\s+)?(?:apps|apps\s+menu|launcher)", norm):
+        return CommandMatch(label="Apps Menu", icon="󰀻", argv=["omarchy-menu", "toggle", "apps"])
+    if re.fullmatch(r"(?:open\s+|show\s+)?(?:omarchy\s+)?menu", norm):
+        return CommandMatch(label="Omarchy Menu", icon="󰍜", argv=["omarchy-menu", "toggle"])
+    if re.fullmatch(r"(?:open\s+|show\s+)?emoji(?:s|\s+picker)?", norm):
+        return CommandMatch(label="Emojis", icon="󰞅", argv=["omarchy-menu-emoji"])
+    if re.fullmatch(r"(?:open\s+|launch\s+)?files|file\s+manager", norm):
+        return CommandMatch(label="Files", icon="󰉋", argv=["omarchy-launch-nautilus"])
+
+    # --- Hardware & Omarchy system controls ---
+    if re.fullmatch(r"(?:toggle\s+)?night\s*light", norm):
+        return CommandMatch(label="Night Light", icon="󰖔", argv=["omarchy-toggle-nightlight"])
+    if re.fullmatch(r"(?:brightness\s+up|brighter|increase\s+brightness|screen\s+brighter)", norm):
+        return CommandMatch(label="Brightness +15%", icon="󰃠", argv=["omarchy-brightness-display", "+15%"])
+    if re.fullmatch(r"(?:brightness\s+down|dimmer|decrease\s+brightness|screen\s+dimmer)", norm):
+        return CommandMatch(label="Brightness -15%", icon="󰃞", argv=["omarchy-brightness-display", "15%-"])
+    if re.fullmatch(r"(?:volume\s+up|louder|turn\s+(?:it\s+|volume\s+)?up)", norm):
+        return CommandMatch(
+            label="Volume +10%",
+            icon="󰕾",
+            argv=["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "10%+"],
+        )
+    if re.fullmatch(r"(?:volume\s+down|quieter|softer|turn\s+(?:it\s+|volume\s+)?down)", norm):
+        return CommandMatch(
+            label="Volume -10%",
+            icon="󰖀",
+            argv=["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "10%-"],
+        )
+    if re.fullmatch(r"(?:mute|unmute|toggle\s+mute|mute\s+audio)", norm):
+        return CommandMatch(
+            label="Toggle Mute",
+            icon="󰝟",
+            argv=["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"],
+        )
+
+    # --- Guarded session/power commands (explicit phrases only) ---
+    if re.fullmatch(r"lock\s+(?:the\s+)?screen|lock\s+deck", norm):
+        return CommandMatch(label="Lock Screen", icon="󰌾", argv=["omarchy", "system", "lock"])
+    if re.fullmatch(r"(?:go\s+to\s+)?sleep|suspend(?:\s+deck)?", norm):
+        return CommandMatch(label="Suspend", icon="󰤄", argv=["systemctl", "suspend"])
+    if re.fullmatch(r"(?:switch\s+to\s+|return\s+to\s+|launch\s+)?gaming\s+mode", norm):
+        return CommandMatch(
+            label="Launching Gaming Mode",
+            icon="󰊗",
+            argv=["/usr/bin/steamos-session-select", "gamescope"],
+        )
+
+    return None
+
+
+def _session_env() -> dict[str, str]:
+    env = os.environ.copy()
+    uid = os.getuid()
+    runtime = pathlib.Path(env.get("XDG_RUNTIME_DIR", f"/run/user/{uid}"))
+    env.setdefault("XDG_RUNTIME_DIR", str(runtime))
+    if not env.get("WAYLAND_DISPLAY"):
+        for p in sorted(runtime.glob("wayland-*")):
+            if not p.name.endswith(".lock"):
+                env["WAYLAND_DISPLAY"] = p.name
+                break
+    if not env.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        hypr_dir = runtime / "hypr"
+        if hypr_dir.is_dir():
+            sigs = sorted(
+                (p for p in hypr_dir.iterdir() if p.is_dir()),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            if sigs:
+                env["HYPRLAND_INSTANCE_SIGNATURE"] = sigs[0].name
+    return env
+
+
+def _show_osd(icon: str, message: str, env: dict[str, str], duration_ms: int = 1500) -> None:
+    osd = shutil.which("omarchy-osd")
+    if not osd:
+        return
+    try:
+        subprocess.Popen(
+            [osd, "-i", icon, "-m", message, "-d", str(duration_ms)],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        pass
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    dry_run = False
+    if args and args[0] == "--dry-run":
+        dry_run = True
+        args = args[1:]
+    transcript = " ".join(args).strip()
+    match = match_command(transcript)
+
+    if dry_run:
+        payload = {
+            "transcript": transcript,
+            "matched": match is not None,
+            "cancel": match.cancel if match else False,
+            "label": match.label if match else None,
+            "argv": match.argv if match else [],
+        }
+        print(json.dumps(payload))
+        return 0 if match is not None else 1
+
+    env = _session_env()
+    if match is None:
+        preview = transcript if len(transcript) <= 42 else transcript[:39] + "..."
+        _show_osd("󰋗", f"Unknown: {preview or '(empty)'}", env, duration_ms=1800)
+        return 1
+
+    if match.cancel:
+        _show_osd(match.icon, match.label, env, duration_ms=900)
+        return 0
+
+    try:
+        subprocess.Popen(
+            match.argv,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        _show_osd("󰅙", f"Failed: {match.label}", env, duration_ms=2000)
+        print(f"markydeck-voice-router: {exc}", file=sys.stderr)
+        return 1
+
+    _show_osd(match.icon, match.label, env, duration_ms=1400)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
