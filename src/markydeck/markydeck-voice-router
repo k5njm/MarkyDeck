@@ -8,10 +8,12 @@ dispatchers and Omarchy/MarkyDeck actions instead of typing into the active app.
 Usage:
   markydeck-voice-router "<transcript>"
   markydeck-voice-router --dry-run "<transcript>"   # prints JSON match only
+  markydeck-voice-router --audit [N]                # summarize recent hits/misses
 """
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import pathlib
@@ -20,6 +22,9 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
+
+DEFAULT_LOG_PATH = pathlib.Path.home() / ".local" / "state" / "markydeck" / "voice-commands.jsonl"
+MAX_LOG_BYTES = 1024 * 1024  # 1 MiB before rotating to .jsonl.1
 
 WORD_NUMBERS: dict[str, int] = {
     "one": 1, "won": 1, "first": 1,
@@ -312,8 +317,75 @@ def _show_osd(icon: str, message: str, env: dict[str, str], duration_ms: int = 1
         pass
 
 
+def _log_path() -> pathlib.Path:
+    override = os.environ.get("MARKYDECK_VOICE_LOG", "").strip()
+    return pathlib.Path(override) if override else DEFAULT_LOG_PATH
+
+
+def append_log(transcript: str, match: CommandMatch | None, log_file: pathlib.Path | None = None) -> None:
+    path = log_file or _log_path()
+    entry = {
+        "ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "transcript": transcript,
+        "normalized": normalize(transcript),
+        "matched": match is not None,
+        "cancel": match.cancel if match else False,
+        "label": match.label if match else None,
+        "argv": match.argv if match else [],
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError:
+            pass
+        if path.exists() and path.stat().st_size >= MAX_LOG_BYTES:
+            rotated = path.with_suffix(path.suffix + ".1")
+            os.replace(path, rotated)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def print_audit(limit: int = 25, log_file: pathlib.Path | None = None) -> int:
+    path = log_file or _log_path()
+    if not path.is_file():
+        print(f"No voice command log yet at {path}")
+        return 0
+    entries: list[dict] = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entries.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    total = len(entries)
+    hits = sum(1 for item in entries if item.get("matched"))
+    misses = [item for item in entries if not item.get("matched")]
+    rate = (hits / total * 100.0) if total else 0.0
+    print(f"Log: {path}")
+    print(f"Total: {total} | Matched: {hits} ({rate:.1f}%) | Missed: {len(misses)}")
+    if misses:
+        print(f"\nRecent misses (last {min(limit, len(misses))}):")
+        for item in misses[-limit:]:
+            print(f"  {item.get('ts', '?')}  raw={item.get('transcript', '')!r}  norm={item.get('normalized', '')!r}")
+    if entries:
+        print(f"\nRecent commands (last {min(limit, total)}):")
+        for item in entries[-limit:]:
+            status = item.get("label") or "MISS"
+            print(f"  {item.get('ts', '?')}  [{status}]  {item.get('transcript', '')!r}")
+    return 0
+
+
 def main() -> int:
     args = sys.argv[1:]
+    if args and args[0] == "--audit":
+        limit = int(args[1]) if len(args) > 1 and args[1].isdigit() else 25
+        return print_audit(limit=limit)
+
     dry_run = False
     if args and args[0] == "--dry-run":
         dry_run = True
@@ -332,11 +404,16 @@ def main() -> int:
         print(json.dumps(payload))
         return 0 if match is not None else 1
 
+    append_log(transcript, match)
+
     env = _session_env()
     if match is None:
+        print(f"markydeck-voice-router: MISS raw={transcript!r} norm={normalize(transcript)!r}", file=sys.stderr, flush=True)
         preview = transcript if len(transcript) <= 42 else transcript[:39] + "..."
         _show_osd("󰋗", f"Unknown: {preview or '(empty)'}", env, duration_ms=1800)
         return 1
+
+    print(f"markydeck-voice-router: MATCH label={match.label!r} raw={transcript!r}", file=sys.stderr, flush=True)
 
     if match.cancel:
         _show_osd(match.icon, match.label, env, duration_ms=900)

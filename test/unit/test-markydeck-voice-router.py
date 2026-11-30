@@ -134,5 +134,31 @@ for chatter in [
     rc, data = run_router(chatter)
     check(f"chatter rejected: {chatter!r}", (rc, data["matched"], data["argv"]), (1, False, []))
 
+# Logging & --audit (uses isolated temp file via MARKYDECK_VOICE_LOG)
+import os as _os  # noqa: E402
+import tempfile as _tempfile  # noqa: E402
+
+with _tempfile.TemporaryDirectory() as _td:
+    _log = pathlib.Path(_td) / "voice-commands.jsonl"
+    _env = _os.environ.copy()
+    _env["MARKYDECK_VOICE_LOG"] = str(_log)
+    # Use cancel (matched, no external process) and an unmatched phrase (miss)
+    _p1 = subprocess.run([sys.executable, str(ROUTER), "Never mind."], env=_env, capture_output=True, text=True, check=False)
+    _p2 = subprocess.run([sys.executable, str(ROUTER), "open zoo lip"], env=_env, capture_output=True, text=True, check=False)
+    check("cancel run exits 0 and logs matched entry", _p1.returncode, 0)
+    check("miss run exits 1 and logs unmatched entry", _p2.returncode, 1)
+    _lines = [json.loads(line) for line in _log.read_text(encoding="utf-8").splitlines()]
+    check("two JSONL entries recorded", len(_lines), 2)
+    check("first entry records match metadata",
+          (_lines[0]["transcript"], _lines[0]["matched"], _lines[0]["label"]),
+          ("Never mind.", True, "Cancelled"))
+    check("second entry records raw+normalized miss",
+          (_lines[1]["transcript"], _lines[1]["normalized"], _lines[1]["matched"], _lines[1]["label"]),
+          ("open zoo lip", "open zoo lip", False, None))
+    _audit = subprocess.run([sys.executable, str(ROUTER), "--audit"], env=_env, capture_output=True, text=True, check=False)
+    check("--audit exits 0 and reports hit/miss counts and raw miss",
+          (_audit.returncode, "Total: 2 | Matched: 1 (50.0%) | Missed: 1" in _audit.stdout, "open zoo lip" in _audit.stdout),
+          (0, True, True))
+
 print(f"\n{'PASS' if FAILURES == 0 else 'FAILED'} — {FAILURES} failure(s)")
 sys.exit(1 if FAILURES else 0)
