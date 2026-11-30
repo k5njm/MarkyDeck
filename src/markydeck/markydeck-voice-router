@@ -3,7 +3,15 @@
 
 Deterministic, sub-10ms intent matcher for offline Parakeet TDT v3 transcripts
 triggered from R5 (Command Mode). Routes spoken OS commands to Hyprland Lua
-dispatchers and Omarchy/MarkyDeck actions instead of typing into the active app.
+dispatchers, Omarchy/MarkyDeck actions, user voice aliases, and dynamically
+discovered .desktop apps (with fuzzy + space-stripped matching) instead of
+typing into the active app.
+
+Optional user aliases (~/.config/markydeck/voice-aliases.json):
+  {
+    "mail": "https://example.com/mail",
+    "notes": ["omarchy-launch-or-focus", "obsidian", "uwsm-app -- obsidian"]
+  }
 
 Usage:
   markydeck-voice-router "<transcript>"
@@ -14,6 +22,7 @@ Usage:
 from __future__ import annotations
 
 import datetime
+import difflib
 import json
 import os
 import pathlib
@@ -24,6 +33,7 @@ import sys
 from dataclasses import dataclass
 
 DEFAULT_LOG_PATH = pathlib.Path.home() / ".local" / "state" / "markydeck" / "voice-commands.jsonl"
+DEFAULT_ALIASES_PATH = pathlib.Path.home() / ".config" / "markydeck" / "voice-aliases.json"
 MAX_LOG_BYTES = 1024 * 1024  # 1 MiB before rotating to .jsonl.1
 
 WORD_NUMBERS: dict[str, int] = {
@@ -37,6 +47,21 @@ WORD_NUMBERS: dict[str, int] = {
     "forty-five": 45, "sixty": 60,
 }
 
+# Common Parakeet v3 phonetic mishearings for app names when used with "open <app>"
+APP_PHONETIC_ALIASES: dict[str, str] = {
+    "zullip": "zulip",
+    "zoo lip": "zulip",
+    "z look": "zulip",
+    "you two": "youtube",
+    "you tube": "youtube",
+    "disc tree": "disktree",
+    "disk tree": "disktree",
+    "herder": "herdr",
+    "vs code": "vscodium",
+    "vs codium": "vscodium",
+    "codium": "vscodium",
+}
+
 
 @dataclass(frozen=True)
 class CommandMatch:
@@ -44,6 +69,13 @@ class CommandMatch:
     icon: str
     argv: list[str]
     cancel: bool = False
+
+
+@dataclass(frozen=True)
+class DesktopApp:
+    desktop_id: str
+    name: str
+    wm_class: str
 
 
 def normalize(text: str) -> str:
@@ -67,32 +99,178 @@ def _resolve_bin(name: str) -> str:
     return shutil.which(name) or name
 
 
-def match_command(transcript: str) -> CommandMatch | None:
+def _aliases_path() -> pathlib.Path:
+    override = os.environ.get("MARKYDECK_VOICE_ALIASES", "").strip()
+    return pathlib.Path(override) if override else DEFAULT_ALIASES_PATH
+
+
+def load_user_aliases(path: pathlib.Path | None = None) -> dict[str, str | list[str]]:
+    p = path or _aliases_path()
+    if not p.is_file():
+        return {}
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return {normalize(k): v for k, v in raw.items() if isinstance(k, str)}
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {}
+
+
+def _match_user_alias(query: str, aliases: dict[str, str | list[str]]) -> CommandMatch | None:
+    target = aliases.get(query)
+    if target is None:
+        return None
+    label = query.title()
+    if isinstance(target, str):
+        if target.startswith(("http://", "https://")):
+            return CommandMatch(label=label, icon="󰖟", argv=["omarchy-launch-browser", target])
+        return CommandMatch(label=label, icon="󰀻", argv=["gtk-launch", target])
+    if isinstance(target, list) and target and all(isinstance(x, str) for x in target):
+        return CommandMatch(label=label, icon="󰀻", argv=target)
+    return None
+
+
+def _desktop_dirs() -> list[pathlib.Path]:
+    override = os.environ.get("MARKYDECK_DESKTOP_DIRS", "").strip()
+    if override:
+        return [pathlib.Path(d) for d in override.split(":") if d]
+    return [
+        pathlib.Path.home() / ".local" / "share" / "applications",
+        pathlib.Path("/usr/local/share/applications"),
+        pathlib.Path("/usr/share/applications"),
+    ]
+
+
+def discover_desktop_apps(dirs: list[pathlib.Path] | None = None) -> list[DesktopApp]:
+    apps: list[DesktopApp] = []
+    seen_ids: set[str] = set()
+    for directory in (dirs if dirs is not None else _desktop_dirs()):
+        if not directory.is_dir():
+            continue
+        for entry in sorted(directory.glob("*.desktop")):
+            if entry.name in seen_ids:
+                continue
+            seen_ids.add(entry.name)
+            try:
+                lines = entry.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            in_main = False
+            name = ""
+            wm_class = ""
+            hidden = False
+            app_type = ""
+            for line in lines:
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                if stripped.startswith("["):
+                    in_main = stripped == "[Desktop Entry]"
+                    continue
+                if not in_main or "=" not in stripped:
+                    continue
+                k, v = stripped.split("=", 1)
+                if k == "Type":
+                    app_type = v.strip()
+                elif k == "Name" and not name:
+                    name = v.strip()
+                elif k == "StartupWMClass" and not wm_class:
+                    wm_class = v.strip()
+                elif k in ("NoDisplay", "Hidden") and v.strip().lower() == "true":
+                    hidden = True
+            if app_type == "Application" and name and not hidden:
+                apps.append(DesktopApp(desktop_id=entry.name, name=name, wm_class=wm_class))
+    return apps
+
+
+def match_desktop_app(query: str, apps: list[DesktopApp] | None = None) -> DesktopApp | None:
+    q = normalize(APP_PHONETIC_ALIASES.get(query, query))
+    if not q or len(q) < 3:
+        return None
+    q_compact = q.replace(" ", "")
+    candidates = apps if apps is not None else discover_desktop_apps()
+    best_app: DesktopApp | None = None
+    best_score = 0.0
+    for app in candidates:
+        app_norm = normalize(app.name)
+        if not app_norm:
+            continue
+        app_compact = app_norm.replace(" ", "")
+        if q == app_norm or q_compact == app_compact:
+            return app
+        score = max(
+            difflib.SequenceMatcher(None, q, app_norm).ratio(),
+            difflib.SequenceMatcher(None, q_compact, app_compact).ratio(),
+        )
+        if score > best_score:
+            best_score = score
+            best_app = app
+    if best_app is not None and best_score >= 0.78:
+        return best_app
+    return None
+
+
+def _build_reminder_match(amount_tok: str, unit: str, msg: str) -> CommandMatch | None:
+    amount = _parse_int(amount_tok)
+    if not amount or amount <= 0:
+        return None
+    minutes = amount * 60 if unit.startswith(("hour", "hr")) else amount
+    msg = msg.strip()
+    argv = ["omarchy-reminder", str(minutes)]
+    if msg:
+        argv.append(msg[0].upper() + msg[1:])
+    label = f"Reminder in {minutes}m" + (f": {msg[:30]}" if msg else "")
+    return CommandMatch(label=label, icon="󰂚", argv=argv)
+
+
+def match_command(
+    transcript: str,
+    aliases: dict[str, str | list[str]] | None = None,
+    desktop_apps: list[DesktopApp] | None = None,
+) -> CommandMatch | None:
     norm = normalize(transcript)
     if not norm:
         return None
+
+    user_aliases = aliases if aliases is not None else load_user_aliases()
 
     # --- Explicit cancel ---
     if re.fullmatch(r"(?:cancel|never\s*mind|nevermind|dismiss|nothing|stop|abort)", norm):
         return CommandMatch(label="Cancelled", icon="󰜺", argv=[], cancel=True)
 
-    # --- Reminders: "remind me in 15 minutes [to] check laundry" ---
+    # --- Exact user alias (bare or prefixed with open/launch/switch to) ---
+    direct_alias = _match_user_alias(norm, user_aliases)
+    if direct_alias is not None:
+        return direct_alias
+    m_open = re.match(r"^(?:open|launch|start|switch\s+to|go\s+to|focus)\s+(.+)$", norm)
+    if m_open:
+        prefixed_alias = _match_user_alias(m_open.group(1).strip(), user_aliases)
+        if prefixed_alias is not None:
+            return prefixed_alias
+
+    # --- Reminders (both orders) ---
+    # Order A: "remind me in 15 minutes [to] check laundry"
     m = re.match(
         r"^(?:set\s+a\s+)?remind(?:er)?(?:\s+me)?\s+in\s+([a-z0-9-]+)\s+"
         r"(minutes?|mins?|hours?|hrs?)\b(?:\s+(?:to|about|for))?\s*(.*)$",
         norm,
     )
     if m:
-        amount = _parse_int(m.group(1))
-        unit = m.group(2)
-        msg = m.group(3).strip()
-        if amount and amount > 0:
-            minutes = amount * 60 if unit.startswith(("hour", "hr")) else amount
-            argv = ["omarchy-reminder", str(minutes)]
-            if msg:
-                argv.append(msg[0].upper() + msg[1:])
-            label = f"Reminder in {minutes}m" + (f": {msg[:30]}" if msg else "")
-            return CommandMatch(label=label, icon="󰂚", argv=argv)
+        rem = _build_reminder_match(m.group(1), m.group(2), m.group(3))
+        if rem is not None:
+            return rem
+
+    # Order B: "remind me [to] get on an airplane in five minutes"
+    m = re.match(
+        r"^(?:set\s+a\s+)?remind(?:er)?(?:\s+me)?(?:\s+(?:to|about|for))?\s+(.+?)\s+"
+        r"in\s+([a-z0-9-]+)\s+(minutes?|mins?|hours?|hrs?)$",
+        norm,
+    )
+    if m:
+        rem = _build_reminder_match(m.group(2), m.group(3), m.group(1))
+        if rem is not None:
+            return rem
 
     # --- Move window to workspace 1..5 ---
     m = re.match(
@@ -200,7 +378,7 @@ def match_command(transcript: str) -> CommandMatch | None:
             argv=[_resolve_bin("markydeck-screenshot")],
         )
 
-    # --- Apps & Menus (focus if open, or launch) ---
+    # --- Built-in Apps, Web & Menus ---
     if re.fullmatch(r"(?:open\s+|new\s+|launch\s+)?terminal", norm):
         return CommandMatch(label="Terminal", icon="󰆍", argv=["omarchy-launch-terminal"])
     if re.fullmatch(r"(?:open\s+|switch\s+to\s+|go\s+to\s+|focus\s+)?(?:firefox|browser|web\s*browser)", norm):
@@ -209,7 +387,7 @@ def match_command(transcript: str) -> CommandMatch | None:
             icon="󰈹",
             argv=["omarchy-launch-or-focus", "firefox", "omarchy-launch-browser"],
         )
-    if re.fullmatch(r"(?:open\s+|switch\s+to\s+|go\s+to\s+|focus\s+)?(?:zulip|z\s*look|chat)", norm):
+    if re.fullmatch(r"(?:open\s+|switch\s+to\s+|go\s+to\s+|focus\s+)?(?:zull?ip|zoo\s*lip|z\s*look|chat)", norm):
         return CommandMatch(
             label="Zulip",
             icon="󰭹",
@@ -235,6 +413,14 @@ def match_command(transcript: str) -> CommandMatch | None:
         return CommandMatch(label="Emojis", icon="󰞅", argv=["omarchy-menu-emoji"])
     if re.fullmatch(r"(?:open\s+|launch\s+)?files|file\s+manager", norm):
         return CommandMatch(label="Files", icon="󰉋", argv=["omarchy-launch-nautilus"])
+    if re.fullmatch(r"(?:open\s+|launch\s+|start\s+)?screen\s*saver", norm):
+        return CommandMatch(label="Screensaver", icon="󰍹", argv=["omarchy-launch-screensaver"])
+    if re.fullmatch(r"(?:open\s+|go\s+to\s+)?hacker\s*news", norm):
+        return CommandMatch(
+            label="Hacker News",
+            icon="󰖟",
+            argv=["omarchy-launch-browser", "https://news.ycombinator.com"],
+        )
 
     # --- Hardware & Omarchy system controls ---
     if re.fullmatch(r"(?:toggle\s+)?night\s*light", norm):
@@ -263,7 +449,7 @@ def match_command(transcript: str) -> CommandMatch | None:
         )
 
     # --- Guarded session/power commands (explicit phrases only) ---
-    if re.fullmatch(r"lock\s+(?:the\s+)?screen|lock\s+deck", norm):
+    if re.fullmatch(r"(?:lock|luck)\s+(?:the\s+)?screen|lock\s+deck", norm):
         return CommandMatch(label="Lock Screen", icon="󰌾", argv=["omarchy", "system", "lock"])
     if re.fullmatch(r"(?:go\s+to\s+)?sleep|suspend(?:\s+deck)?", norm):
         return CommandMatch(label="Suspend", icon="󰤄", argv=["systemctl", "suspend"])
@@ -273,6 +459,18 @@ def match_command(transcript: str) -> CommandMatch | None:
             icon="󰊗",
             argv=["/usr/bin/steamos-session-select", "gamescope"],
         )
+
+    # --- Dynamic .desktop fuzzy app launcher: "open <any installed app>" ---
+    if m_open:
+        query = m_open.group(1).strip()
+        app = match_desktop_app(query, apps=desktop_apps)
+        if app is not None:
+            pattern = app.wm_class or app.name
+            return CommandMatch(
+                label=app.name,
+                icon="󰀻",
+                argv=["omarchy-launch-or-focus", pattern, f"gtk-launch {app.desktop_id}"],
+            )
 
     return None
 
