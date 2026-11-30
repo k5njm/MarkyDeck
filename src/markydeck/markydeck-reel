@@ -1,0 +1,1035 @@
+#!/usr/bin/env python3
+"""MarkyDeck Reel — Handheld-first TUI Reel-to-Reel Audio Recorder & Transcriber.
+
+Designed for Steam Deck (controller-only or keyboard) + Omarchy/PipeWire:
+  - Animated Braille reel-to-reel deck with crimson red accents & live VU meter
+  - Live elapsed timer, file size, free disk space & remaining recording hours
+  - Default recordings directory: ~/Recordings/ (override via --dir or
+    MARKYDECK_RECORDINGS_DIR)
+  - PipeWire native capture (16 kHz mono 16-bit WAV = ~1.9 MB/min, Parakeet native)
+  - True Pause/Resume into a single WAV + safe flush on stop/quit/low disk
+  - One-button offline chunked transcription via markydeck-transcribe -> .md
+  - Direct playback via pw-play and open-transcript in Apostrophe / xdg-open
+
+Controls (Controller / Keyboard):
+  A / Y / Space / r    Record / Pause / Resume
+  X / Backspace / s    Stop & Save (or stop playback)
+  D-Pad Up/Down / j/k  Browse saved tapes
+  L1 / PgUp / p        Play / Stop selected tape
+  R1 / PgDn / t        Transcribe selected tape -> .md (offline Parakeet v3)
+  D-Pad Right / o      Open .md transcript in Apostrophe
+  B / Esc / q          Quit (auto-saves if recording)
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import math
+import os
+import pathlib
+import select
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import termios
+import threading
+import time
+import tty
+import wave
+from dataclasses import dataclass
+
+SAMPLE_RATE = 16000
+CHANNELS = 1
+SAMPWIDTH = 2
+BYTES_PER_SEC = SAMPLE_RATE * CHANNELS * SAMPWIDTH  # 32,000 B/s (~1.92 MB/min)
+
+WARN_LOW_BYTES = 5 * 1024 * 1024 * 1024     # 5 GiB -> amber
+CRIT_LOW_BYTES = 2 * 1024 * 1024 * 1024     # 2 GiB -> crimson red
+HARD_STOP_BYTES = 256 * 1024 * 1024         # 256 MiB -> auto-stop & flush
+
+# --- TrueColor ANSI palette (Tokyo Night dark surface + studio crimson red) ---
+RST = "\x1b[0m"
+BOLD = "\x1b[1m"
+DIM = "\x1b[2m"
+
+
+def fg(r: int, g: int, b: int) -> str:
+    return f"\x1b[38;2;{r};{g};{b}m"
+
+
+def bg(r: int, g: int, b: int) -> str:
+    return f"\x1b[48;2;{r};{g};{b}m"
+
+
+C_CRIMSON = fg(235, 52, 72)
+C_RED_HOT = fg(255, 65, 85)
+C_RED_DARK = fg(145, 36, 48)
+C_OXIDE = fg(168, 62, 62)
+C_AMBER = fg(245, 180, 65)
+C_GREEN = fg(70, 215, 145)
+C_CYAN = fg(125, 207, 255)
+C_METAL = fg(175, 186, 216)
+C_FRAME = fg(82, 92, 122)
+C_TEXT = fg(220, 226, 244)
+C_MUTED = fg(120, 130, 160)
+BG_SEL = bg(48, 30, 38)
+BG_REC = bg(170, 24, 42)
+BG_PAUSE = bg(145, 96, 22)
+BG_PLAY = bg(24, 118, 76)
+BG_IDLE = bg(44, 50, 68)
+
+# Braille dot bit mapping for (dx in 0..1, dy in 0..3)
+_BRAILLE_BITS = (
+    (0x01, 0x08),
+    (0x02, 0x10),
+    (0x04, 0x20),
+    (0x40, 0x80),
+)
+
+
+@dataclass
+class TapeEntry:
+    path: pathlib.Path
+    size_bytes: int
+    duration_secs: float
+    mtime: float
+    has_md: bool
+
+
+def fmt_timer(seconds: float) -> str:
+    total = max(0.0, seconds)
+    hrs = int(total // 3600)
+    mins = int((total % 3600) // 60)
+    secs = total % 60.0
+    return f"{hrs:02d}:{mins:02d}:{secs:04.1f}"
+
+
+def fmt_short_dur(seconds: float) -> str:
+    total = max(0, int(round(seconds)))
+    hrs, rem = divmod(total, 3600)
+    mins, secs = divmod(rem, 60)
+    if hrs:
+        return f"{hrs}:{mins:02d}:{secs:02d}"
+    return f"{mins:02d}:{secs:02d}"
+
+
+def fmt_bytes(num: int) -> str:
+    if num >= 1024 ** 3:
+        return f"{num / (1024 ** 3):.1f} GB"
+    if num >= 1024 ** 2:
+        return f"{num / (1024 ** 2):.1f} MB"
+    if num >= 1024:
+        return f"{num / 1024:.0f} KB"
+    return f"{num} B"
+
+
+def fmt_hours_left(free_bytes: int) -> str:
+    usable = max(0, free_bytes - HARD_STOP_BYTES)
+    secs = usable / BYTES_PER_SEC
+    hrs = secs / 3600.0
+    if hrs >= 100:
+        return f"~{int(hrs):,} hrs left"
+    if hrs >= 1:
+        return f"~{hrs:.1f} hrs left"
+    return f"~{int(secs // 60)} min left"
+
+
+def disk_free_bytes(directory: pathlib.Path) -> int:
+    try:
+        st = os.statvfs(str(directory))
+        return int(st.f_bavail * st.f_frsize)
+    except OSError:
+        return 0
+
+
+def wav_duration(path: pathlib.Path) -> float:
+    try:
+        with wave.open(str(path), "rb") as w:
+            fr = w.getframerate()
+            return (w.getnframes() / fr) if fr else 0.0
+    except Exception:
+        return 0.0
+
+
+def scan_recordings(directory: pathlib.Path) -> list[TapeEntry]:
+    entries: list[TapeEntry] = []
+    if not directory.is_dir():
+        return entries
+    for p in directory.glob("*.wav"):
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        entries.append(
+            TapeEntry(
+                path=p,
+                size_bytes=st.st_size,
+                duration_secs=wav_duration(p),
+                mtime=st.st_mtime,
+                has_md=p.with_suffix(".md").is_file(),
+            )
+        )
+    entries.sort(key=lambda e: e.mtime, reverse=True)
+    return entries
+
+
+def render_braille_reel(
+    cols: int,
+    rows: int,
+    angle: float,
+    fill_ratio: float,
+    hub_color: str,
+    tape_color: str = C_OXIDE,
+    rim_color: str = C_METAL,
+) -> list[str]:
+    """Render a circular reel-to-reel spool with rotating spokes on a Braille grid.
+
+    Each character cell is 2×4 subpixels. Monospace cells are roughly 1:2 (w:h),
+    so subpixel coordinates (px, py) are already nearly square!
+    """
+    pw = cols * 2
+    ph = rows * 4
+    cx = (pw - 1) / 2.0
+    cy = (ph - 1) / 2.0
+    r_outer = min(cx, cy) - 0.6
+    r_tape_max = r_outer * 0.86
+    r_hub = r_outer * 0.30
+    r_tape = r_hub + (r_tape_max - r_hub) * max(0.15, min(1.0, fill_ratio))
+
+    # Layer bitmasks per cell: 0=rim/spokes, 1=tape pack, 2=hub center
+    rim_grid = [[0] * cols for _ in range(rows)]
+    tape_grid = [[0] * cols for _ in range(rows)]
+    hub_grid = [[0] * cols for _ in range(rows)]
+
+    spoke_angles = (angle, angle + 2.0 * math.pi / 3.0, angle + 4.0 * math.pi / 3.0)
+
+    for py in range(ph):
+        cy_cell = py // 4
+        dy = py % 4
+        y = py - cy
+        for px in range(pw):
+            cx_cell = px // 2
+            dx = px % 2
+            x = px - cx
+            dist = math.hypot(x, y)
+            bit = _BRAILLE_BITS[dy][dx]
+
+            # Outer flange rim
+            if abs(dist - r_outer) <= 0.85:
+                rim_grid[cy_cell][cx_cell] |= bit
+                continue
+
+            # Center crimson/status hub ring + axle dot
+            if abs(dist - r_hub) <= 0.85 or dist <= 1.35:
+                hub_grid[cy_cell][cx_cell] |= bit
+                continue
+
+            # 3 rotating reel cutouts / spokes between hub and rim
+            if r_hub < dist < r_outer:
+                theta = math.atan2(y, x)
+                on_spoke = False
+                for sa in spoke_angles:
+                    diff = abs(((theta - sa + math.pi) % (2.0 * math.pi)) - math.pi)
+                    if diff * dist <= 0.95:
+                        on_spoke = True
+                        break
+                if on_spoke:
+                    rim_grid[cy_cell][cx_cell] |= bit
+                elif dist <= r_tape:
+                    # Subtle spiral/concentric texture on the wound tape pack
+                    if int(dist) % 2 == 0 or abs(dist - r_tape) <= 0.9:
+                        tape_grid[cy_cell][cx_cell] |= bit
+
+    out_lines: list[str] = []
+    for r in range(rows):
+        parts: list[str] = []
+        for c in range(cols):
+            hb = hub_grid[r][c]
+            rb = rim_grid[r][c]
+            tb = tape_grid[r][c]
+            combined = hb | rb | tb
+            if combined == 0:
+                parts.append(" ")
+            elif hb:
+                parts.append(f"{hub_color}{chr(0x2800 | combined)}{RST}")
+            elif rb:
+                parts.append(f"{rim_color}{chr(0x2800 | combined)}{RST}")
+            else:
+                parts.append(f"{tape_color}{chr(0x2800 | combined)}{RST}")
+        out_lines.append("".join(parts))
+    return out_lines
+
+
+def resolve_helper(name: str) -> str | None:
+    here = pathlib.Path(__file__).resolve().parent
+    for cand in (
+        here / name,
+        pathlib.Path.home() / ".local" / "bin" / name,
+        pathlib.Path("/usr/local/bin") / name,
+    ):
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    return shutil.which(name)
+
+
+def wayland_env() -> dict[str, str]:
+    env = os.environ.copy()
+    uid = os.getuid()
+    runtime = pathlib.Path(env.get("XDG_RUNTIME_DIR", f"/run/user/{uid}"))
+    env.setdefault("XDG_RUNTIME_DIR", str(runtime))
+    if not env.get("WAYLAND_DISPLAY"):
+        for p in sorted(runtime.glob("wayland-*")):
+            if not p.name.endswith(".lock"):
+                env["WAYLAND_DISPLAY"] = p.name
+                break
+    return env
+
+
+class ReelApp:
+    def __init__(self, recordings_dir: pathlib.Path, enable_audio: bool = True) -> None:
+        self.recordings_dir = recordings_dir
+        self.recordings_dir.mkdir(parents=True, exist_ok=True)
+        self.enable_audio = enable_audio
+
+        self.lock = threading.Lock()
+        self.state = "idle"  # idle | recording | paused | playing
+        self.running = True
+
+        # Recording state
+        self.current_wav_path: pathlib.Path | None = None
+        self.wav_writer: wave.Wave_write | None = None
+        self.recorded_bytes = 0
+        self.last_flush_ts = 0.0
+
+        # Live mic metering (0.0..1.0 normalized from -48..0 dB)
+        self.vu_level = 0.0
+        self.vu_peak = 0.0
+        self.vu_db = -60.0
+        self.clip_until = 0.0
+        self.mic_error = ""
+        self.mic_proc: subprocess.Popen | None = None
+        self.mic_thread: threading.Thread | None = None
+
+        # Playback state
+        self.play_proc: subprocess.Popen | None = None
+        self.play_started = 0.0
+        self.play_duration = 0.0
+        self.play_path: pathlib.Path | None = None
+
+        # Transcription state
+        self.transcribing_path: pathlib.Path | None = None
+        self.transcribe_pct = 0
+        self.transcribe_stage = ""
+
+        # Animation & UI state
+        self.reel_angle = 0.0
+        self.tape_phase = 0
+        self.status_msg = "Press A / Space to start recording"
+        self.status_color = C_MUTED
+        self.tapes: list[TapeEntry] = scan_recordings(self.recordings_dir)
+        self.selected = 0
+        self.free_bytes = disk_free_bytes(self.recordings_dir)
+        self.last_disk_check = time.monotonic()
+
+    def set_status(self, msg: str, color: str = C_TEXT) -> None:
+        self.status_msg = msg
+        self.status_color = color
+
+    # --- PipeWire live mic capture thread ---
+    def start_mic_monitor(self) -> None:
+        if not self.enable_audio:
+            return
+        pw_cat = shutil.which("pw-cat")
+        if not pw_cat:
+            self.mic_error = "pw-cat not found"
+            return
+        try:
+            self.mic_proc = subprocess.Popen(
+                [
+                    pw_cat,
+                    "--record",
+                    "--raw",
+                    f"--rate={SAMPLE_RATE}",
+                    f"--channels={CHANNELS}",
+                    "--format=s16",
+                    "--latency=50ms",
+                    "-",
+                ],
+                env=wayland_env(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                bufsize=0,
+            )
+        except OSError as exc:
+            self.mic_error = str(exc)
+            return
+        self.mic_thread = threading.Thread(target=self._mic_loop, daemon=True)
+        self.mic_thread.start()
+
+    def _mic_loop(self) -> None:
+        assert self.mic_proc is not None and self.mic_proc.stdout is not None
+        chunk_bytes = int(BYTES_PER_SEC * 0.05)  # 50ms = 1600 bytes
+        chunk_bytes -= chunk_bytes % 2
+        stream = self.mic_proc.stdout
+        while self.running:
+            data = stream.read(chunk_bytes)
+            if not data:
+                break
+            n = len(data) // 2
+            if n == 0:
+                continue
+            samples = struct.unpack(f"<{n}h", data[: n * 2])
+            sq_sum = 0.0
+            peak_sample = 0
+            for s in samples:
+                a = -s if s < 0 else s
+                if a > peak_sample:
+                    peak_sample = a
+                sq_sum += s * s
+            rms = math.sqrt(sq_sum / n) / 32768.0
+            db = 20.0 * math.log10(max(rms, 1e-4))
+            norm = max(0.0, min(1.0, (db + 48.0) / 48.0))
+            now = time.monotonic()
+
+            with self.lock:
+                self.vu_level = self.vu_level * 0.45 + norm * 0.55
+                self.vu_peak = max(self.vu_peak * 0.96, norm)
+                self.vu_db = db
+                if peak_sample >= 32000:
+                    self.clip_until = now + 0.6
+
+                if self.state == "recording" and self.wav_writer is not None:
+                    self.wav_writer.writeframesraw(data[: n * 2])
+                    self.recorded_bytes += n * 2
+                    if now - self.last_flush_ts >= 2.0:
+                        self.last_flush_ts = now
+                        try:
+                            self.wav_writer._file.flush()  # type: ignore[attr-defined]
+                        except Exception:
+                            pass
+
+    def stop_mic_monitor(self) -> None:
+        proc = self.mic_proc
+        self.mic_proc = None
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+    # --- Recording & Playback actions ---
+    def toggle_record_pause(self) -> None:
+        with self.lock:
+            if self.state == "playing":
+                self._stop_playback_locked()
+            if self.state == "idle":
+                self.free_bytes = disk_free_bytes(self.recordings_dir)
+                if self.free_bytes <= HARD_STOP_BYTES:
+                    self.set_status("Disk nearly full (<256 MB free) — cannot record!", C_RED_HOT)
+                    return
+                stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+                path = self.recordings_dir / f"{stamp}.wav"
+                w = wave.open(str(path), "wb")
+                w.setnchannels(CHANNELS)
+                w.setsampwidth(SAMPWIDTH)
+                w.setframerate(SAMPLE_RATE)
+                self.current_wav_path = path
+                self.wav_writer = w
+                self.recorded_bytes = 0
+                self.last_flush_ts = time.monotonic()
+                self.state = "recording"
+                self.set_status(f"Recording -> {path.name}", C_RED_HOT)
+            elif self.state == "recording":
+                self.state = "paused"
+                self.set_status("Paused — press A / Space to resume, X / S to save", C_AMBER)
+            elif self.state == "paused":
+                self.state = "recording"
+                self.set_status(f"Resumed -> {self.current_wav_path.name if self.current_wav_path else ''}", C_RED_HOT)
+
+    def stop_action(self) -> None:
+        with self.lock:
+            if self.state in ("recording", "paused"):
+                self._finalize_recording_locked()
+            elif self.state == "playing":
+                self._stop_playback_locked()
+                self.set_status("Playback stopped", C_MUTED)
+
+    def _finalize_recording_locked(self, reason: str = "") -> None:
+        path = self.current_wav_path
+        writer = self.wav_writer
+        nbytes = self.recorded_bytes
+        self.wav_writer = None
+        self.current_wav_path = None
+        self.recorded_bytes = 0
+        self.state = "idle"
+        if writer is not None:
+            try:
+                writer.close()
+            except Exception:
+                pass
+        if path is not None:
+            if nbytes == 0:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+                self.set_status("Discarded empty recording", C_MUTED)
+            else:
+                dur = nbytes / BYTES_PER_SEC
+                prefix = f"{reason} — " if reason else "Saved "
+                self.set_status(
+                    f"{prefix}{path.name} ({fmt_short_dur(dur)}, {fmt_bytes(nbytes + 44)})",
+                    C_GREEN if not reason else C_RED_HOT,
+                )
+        self.tapes = scan_recordings(self.recordings_dir)
+        self.selected = 0
+
+    def toggle_playback(self) -> None:
+        with self.lock:
+            if self.state in ("recording", "paused"):
+                self.set_status("Stop recording (X / S) before playing back", C_AMBER)
+                return
+            if self.state == "playing":
+                self._stop_playback_locked()
+                self.set_status("Playback stopped", C_MUTED)
+                return
+            if not self.tapes:
+                self.set_status("No recordings yet — press A / Space to record", C_MUTED)
+                return
+            tape = self.tapes[self.selected]
+            pw_play = shutil.which("pw-play")
+            if not pw_play:
+                self.set_status("pw-play not found", C_RED_HOT)
+                return
+            try:
+                self.play_proc = subprocess.Popen(
+                    [pw_play, str(tape.path)],
+                    env=wayland_env(),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                self.play_started = time.monotonic()
+                self.play_duration = tape.duration_secs
+                self.play_path = tape.path
+                self.state = "playing"
+                self.set_status(f"Playing {tape.path.name} ({fmt_short_dur(tape.duration_secs)})", C_GREEN)
+            except OSError as exc:
+                self.set_status(f"Play failed: {exc}", C_RED_HOT)
+
+    def _stop_playback_locked(self) -> None:
+        proc = self.play_proc
+        self.play_proc = None
+        self.play_path = None
+        if self.state == "playing":
+            self.state = "idle"
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+    def transcribe_selected(self) -> None:
+        with self.lock:
+            if self.transcribing_path is not None:
+                self.set_status(f"Already transcribing {self.transcribing_path.name}...", C_AMBER)
+                return
+            if not self.tapes:
+                self.set_status("No recordings to transcribe", C_MUTED)
+                return
+            tape = self.tapes[self.selected]
+            if self.current_wav_path and tape.path == self.current_wav_path:
+                self.set_status("Stop recording before transcribing active tape", C_AMBER)
+                return
+            helper = resolve_helper("markydeck-transcribe")
+            if not helper:
+                self.set_status("markydeck-transcribe not found", C_RED_HOT)
+                return
+            self.transcribing_path = tape.path
+            self.transcribe_pct = 0
+            self.transcribe_stage = "loading"
+            self.set_status(f"Transcribing {tape.path.name} offline (Parakeet v3)...", C_CYAN)
+        threading.Thread(target=self._transcribe_worker, args=(helper, tape.path), daemon=True).start()
+
+    def _transcribe_worker(self, helper: str, wav_path: pathlib.Path) -> None:
+        try:
+            proc = subprocess.Popen(
+                [helper, str(wav_path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                line = line.strip()
+                if line.startswith("PROGRESS "):
+                    parts = line.split()
+                    if len(parts) >= 2 and "/" in parts[1]:
+                        done_s, tot_s = parts[1].split("/", 1)
+                        if done_s.isdigit() and tot_s.isdigit() and int(tot_s) > 0:
+                            pct = int(round(int(done_s) * 100 / int(tot_s)))
+                            with self.lock:
+                                self.transcribe_pct = min(99, max(0, pct))
+                                self.transcribe_stage = parts[2] if len(parts) > 2 else ""
+            rc = proc.wait()
+            err = proc.stderr.read().strip() if proc.stderr else ""
+            with self.lock:
+                self.transcribing_path = None
+                self.transcribe_pct = 0
+                self.tapes = scan_recordings(self.recordings_dir)
+                if rc == 0:
+                    self.set_status(f"Transcribed -> {wav_path.with_suffix('.md').name} (press O / → to open)", C_GREEN)
+                else:
+                    self.set_status(f"Transcribe failed: {err[:60] or rc}", C_RED_HOT)
+        except Exception as exc:
+            with self.lock:
+                self.transcribing_path = None
+                self.set_status(f"Transcribe error: {exc}", C_RED_HOT)
+
+    def open_transcript(self) -> None:
+        with self.lock:
+            if not self.tapes:
+                self.set_status("No recordings yet", C_MUTED)
+                return
+            tape = self.tapes[self.selected]
+        md_path = tape.path.with_suffix(".md")
+        if not md_path.is_file():
+            self.set_status("No transcript yet — press R1 / T to transcribe first", C_AMBER)
+            return
+        viewer = shutil.which("apostrophe") or shutil.which("xdg-open")
+        if not viewer:
+            self.set_status(f"Saved at {md_path}", C_CYAN)
+            return
+        try:
+            subprocess.Popen(
+                [viewer, str(md_path)],
+                env=wayland_env(),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            self.set_status(f"Opened {md_path.name} in {pathlib.Path(viewer).name}", C_CYAN)
+        except OSError as exc:
+            self.set_status(f"Could not open: {exc}", C_RED_HOT)
+
+    def move_selection(self, delta: int) -> None:
+        with self.lock:
+            if not self.tapes:
+                self.selected = 0
+                return
+            self.selected = max(0, min(len(self.tapes) - 1, self.selected + delta))
+
+    # --- Frame tick & ANSI rendering ---
+    def tick(self, dt: float) -> None:
+        now = time.monotonic()
+        with self.lock:
+            if self.state == "recording":
+                self.reel_angle = (self.reel_angle + dt * 3.4) % (2.0 * math.pi)
+                self.tape_phase = (self.tape_phase + 1) % 6
+            elif self.state == "playing":
+                self.reel_angle = (self.reel_angle + dt * 2.8) % (2.0 * math.pi)
+                self.tape_phase = (self.tape_phase + 1) % 6
+                if self.play_proc is not None and self.play_proc.poll() is not None:
+                    self.play_proc = None
+                    self.play_path = None
+                    self.state = "idle"
+                    self.set_status("Playback finished", C_MUTED)
+
+            if now - self.last_disk_check >= 1.5:
+                self.last_disk_check = now
+                self.free_bytes = disk_free_bytes(self.recordings_dir)
+                if self.state == "recording" and self.free_bytes <= HARD_STOP_BYTES:
+                    self._finalize_recording_locked(reason="AUTO-SAVED (low disk space)")
+
+    def render(self, width: int, height: int) -> str:
+        w = max(64, width)
+        h = max(20, height)
+        inner = w - 2
+        lines: list[str] = []
+
+        with self.lock:
+            state = self.state
+            rec_bytes = self.recorded_bytes
+            rec_secs = rec_bytes / BYTES_PER_SEC
+            play_secs = max(0.0, time.monotonic() - self.play_started) if state == "playing" else 0.0
+            cur_name = (
+                self.current_wav_path.name
+                if self.current_wav_path
+                else (self.play_path.name if self.play_path else "(ready)")
+            )
+            vu = self.vu_level
+            peak = self.vu_peak
+            db = self.vu_db
+            clipping = time.monotonic() < self.clip_until
+            angle = self.reel_angle
+            tape_phase = self.tape_phase
+            free_b = self.free_bytes
+            tapes = list(self.tapes)
+            sel = self.selected
+            tr_path = self.transcribing_path
+            tr_pct = self.transcribe_pct
+            status_msg = self.status_msg
+            status_color = self.status_color
+            mic_err = self.mic_error
+
+        # Disk color & display
+        if free_b <= CRIT_LOW_BYTES:
+            disk_col = C_RED_HOT
+            disk_warn = " LOW DISK!"
+        elif free_b <= WARN_LOW_BYTES:
+            disk_col = C_AMBER
+            disk_warn = " low"
+        else:
+            disk_col = C_GREEN
+            disk_warn = ""
+
+        short_dir = str(self.recordings_dir).replace(str(pathlib.Path.home()), "~")
+        disk_str = f"{fmt_bytes(free_b)} free{disk_warn}"
+
+        # Top border / header
+        title_plain = " ● MARKYDECK REEL "
+        right_plain = f" {short_dir}  ·  {disk_str} "
+        fill_len = max(1, inner - len(title_plain) - len(right_plain))
+        lines.append(
+            f"{C_FRAME}┌{RST}{BOLD}{C_RED_HOT}{title_plain}{RST}"
+            f"{C_FRAME}{'─' * fill_len}{RST}"
+            f"{C_MUTED} {short_dir}  ·  {disk_col}{disk_str} {RST}{C_FRAME}┐{RST}"
+        )
+
+        # Reels + Transport side panel
+        reel_cols = 18 if w >= 78 else 14
+        reel_rows = 8 if h >= 25 else 6
+        # Left reel unwinds slowly, right reel winds up over a 60-min tape
+        progress = min(1.0, (rec_secs if state in ("recording", "paused") else play_secs) / 3600.0)
+        left_fill = 0.85 - 0.55 * progress
+        right_fill = 0.25 + 0.60 * progress
+
+        if state == "recording":
+            hub_col = C_RED_HOT
+            badge = f"{BG_REC}{BOLD}{C_TEXT}  ● REC     {RST}"
+            timer_col = C_RED_HOT
+            timer_val = fmt_timer(rec_secs)
+            size_val = f"{fmt_bytes(rec_bytes + 44)}  (1.9 MB/m)"
+        elif state == "paused":
+            hub_col = C_AMBER
+            badge = f"{BG_PAUSE}{BOLD}{C_TEXT}  ❚❚ PAUSED {RST}"
+            timer_col = C_AMBER
+            timer_val = fmt_timer(rec_secs)
+            size_val = f"{fmt_bytes(rec_bytes + 44)}  (paused)"
+        elif state == "playing":
+            hub_col = C_GREEN
+            badge = f"{BG_PLAY}{BOLD}{C_TEXT}  ▶ PLAYING {RST}"
+            timer_col = C_GREEN
+            timer_val = fmt_timer(play_secs)
+            size_val = f"/ {fmt_short_dur(self.play_duration)}"
+        else:
+            hub_col = C_CRIMSON
+            badge = f"{BG_IDLE}{BOLD}{C_TEXT}  ■ READY   {RST}"
+            timer_col = C_TEXT
+            timer_val = "00:00:00.0"
+            size_val = f"{len(tapes)} saved tape(s)"
+
+        left_reel = render_braille_reel(reel_cols, reel_rows, angle, left_fill, hub_col)
+        right_reel = render_braille_reel(reel_cols, reel_rows, angle * 1.12, right_fill, hub_col)
+
+        bridge_w = 10 if w >= 84 else 6
+        # Animated tape path between the two reels (bottom row of reels)
+        tape_pat = "━═"[(tape_phase // 2) % 2]
+        info_lines = [
+            badge,
+            f"{BOLD}{timer_col}{timer_val}{RST}",
+            f"{C_TEXT}{size_val}{RST}",
+            f"{disk_col}{fmt_hours_left(free_b)}{RST}",
+            f"{C_MUTED}16 kHz mono WAV{RST}",
+            f"{C_CRIMSON}Parakeet v3 ready{RST}",
+        ]
+        while len(info_lines) < reel_rows:
+            info_lines.append("")
+
+        lines.append(f"{C_FRAME}│{' ' * inner}│{RST}")
+        for r in range(reel_rows):
+            if r == reel_rows - 1:
+                mid = f"{C_RED_HOT}●{C_CRIMSON}{tape_pat * max(1, bridge_w - 2)}{C_RED_HOT}●{RST}"
+            elif r == reel_rows - 2:
+                head_txt = "REC HD" if bridge_w >= 8 else "HEAD"
+                pad_l = (bridge_w - len(head_txt)) // 2
+                pad_r = bridge_w - len(head_txt) - pad_l
+                mid = f"{' ' * pad_l}{C_RED_DARK}{head_txt}{RST}{' ' * pad_r}"
+            else:
+                mid = " " * bridge_w
+
+            left_pad = "  "
+            gap = "   "
+            info = info_lines[r] if r < len(info_lines) else ""
+            # Compute visible width of left block
+            vis_left = len(left_pad) + reel_cols + bridge_w + reel_cols + len(gap)
+            info_vis = _visible_len(info)
+            right_pad = max(0, inner - vis_left - info_vis)
+            lines.append(
+                f"{C_FRAME}│{RST}{left_pad}{left_reel[r]}{mid}{right_reel[r]}{gap}{info}{' ' * right_pad}{C_FRAME}│{RST}"
+            )
+
+        # Tape guide bar beneath reels
+        guide_w = reel_cols * 2 + bridge_w
+        guide_bar = f"  {C_RED_DARK}╰{'─' * (guide_w - 2)}╯{RST}"
+        lines.append(f"{C_FRAME}│{RST}{guide_bar}{' ' * max(0, inner - guide_w - 2)}{C_FRAME}│{RST}")
+
+        # Live VU meter row
+        vu_label = "  MIC "
+        db_str = f" {db:5.1f} dB" + (" CLIP!" if clipping else "      ")
+        bar_w = max(12, inner - len(vu_label) - len(db_str) - 2)
+        filled = int(round(vu * bar_w))
+        peak_idx = min(bar_w - 1, max(0, int(round(peak * (bar_w - 1)))))
+        bar_parts: list[str] = []
+        for i in range(bar_w):
+            frac = i / max(1, bar_w - 1)
+            col = C_RED_HOT if frac >= 0.80 else (C_AMBER if frac >= 0.58 else C_GREEN)
+            if i < filled:
+                bar_parts.append(f"{col}█{RST}")
+            elif i == peak_idx and peak > 0.04:
+                bar_parts.append(f"{C_RED_HOT}┃{RST}")
+            else:
+                bar_parts.append(f"{C_FRAME}░{RST}")
+        db_col = C_RED_HOT if clipping else (C_AMBER if db > -10 else C_MUTED)
+        vu_line = f"{C_CRIMSON}{BOLD}{vu_label}{RST}{''.join(bar_parts)}{db_col}{db_str}{RST}"
+        pad_vu = max(0, inner - _visible_len(vu_line))
+        lines.append(f"{C_FRAME}│{RST}{vu_line}{' ' * pad_vu}{C_FRAME}│{RST}")
+
+        # Active file / mic error line
+        if mic_err:
+            file_line = f"  {C_RED_HOT}MIC ERROR: {mic_err}{RST}"
+        else:
+            file_line = f"  {C_MUTED}TAPE:{RST} {C_TEXT}{cur_name}{RST}"
+        pad_f = max(0, inner - _visible_len(file_line))
+        lines.append(f"{C_FRAME}│{RST}{file_line}{' ' * pad_f}{C_FRAME}│{RST}")
+
+        # Divider to Tape Shelf
+        shelf_hdr = f" RECENT TAPES ({len(tapes)}) "
+        lines.append(
+            f"{C_FRAME}├{RST}{C_CRIMSON}{BOLD}{shelf_hdr}{RST}"
+            f"{C_FRAME}{'─' * max(1, inner - len(shelf_hdr))}┤{RST}"
+        )
+
+        # Compute available rows for tape shelf (leave 4 rows for status + divider + 2 footer lines)
+        fixed_bottom = 4
+        shelf_rows = max(3, h - len(lines) - fixed_bottom)
+
+        if not tapes:
+            empty_msg = f"  {C_MUTED}(No recordings in {short_dir} yet — press A or Space to record){RST}"
+            lines.append(f"{C_FRAME}│{RST}{empty_msg}{' ' * max(0, inner - _visible_len(empty_msg))}{C_FRAME}│{RST}")
+            for _ in range(shelf_rows - 1):
+                lines.append(f"{C_FRAME}│{' ' * inner}│{RST}")
+        else:
+            # Window around selected item
+            start_idx = max(0, min(sel - shelf_rows // 2, max(0, len(tapes) - shelf_rows)))
+            visible = tapes[start_idx : start_idx + shelf_rows]
+            for offset, tape in enumerate(visible):
+                idx = start_idx + offset
+                is_sel = idx == sel
+                marker = "▸" if is_sel else " "
+                if self.current_wav_path and tape.path == self.current_wav_path:
+                    badge_t = f"{C_RED_HOT}[REC]{RST}"
+                elif self.play_path and tape.path == self.play_path:
+                    badge_t = f"{C_GREEN}[PLAY]{RST}"
+                elif tr_path and tape.path == tr_path:
+                    badge_t = f"{C_CYAN}[MD {tr_pct:2d}%]{RST}"
+                elif tape.has_md:
+                    badge_t = f"{C_GREEN}[MD ✓]{RST}"
+                else:
+                    badge_t = f"{C_MUTED}[WAV]{RST}"
+
+                row_txt = (
+                    f" {C_RED_HOT if is_sel else C_MUTED}{marker}{RST} "
+                    f"{C_TEXT}{tape.path.name:<26}{RST} "
+                    f"{C_CYAN}{fmt_short_dur(tape.duration_secs):>7}{RST}  "
+                    f"{C_MUTED}{fmt_bytes(tape.size_bytes):>8}{RST}  "
+                    f"{badge_t}"
+                )
+                row_pad = max(0, inner - _visible_len(row_txt))
+                if is_sel:
+                    lines.append(f"{C_FRAME}│{RST}{BG_SEL}{row_txt}{' ' * row_pad}{RST}{C_FRAME}│{RST}")
+                else:
+                    lines.append(f"{C_FRAME}│{RST}{row_txt}{' ' * row_pad}{C_FRAME}│{RST}")
+            for _ in range(shelf_rows - len(visible)):
+                lines.append(f"{C_FRAME}│{' ' * inner}│{RST}")
+
+        # Status toast line
+        st_txt = f"  {status_color}{status_msg[: inner - 3]}{RST}"
+        lines.append(f"{C_FRAME}│{RST}{st_txt}{' ' * max(0, inner - _visible_len(st_txt))}{C_FRAME}│{RST}")
+
+        # Footer controls
+        lines.append(f"{C_FRAME}├{'─' * inner}┤{RST}")
+        foot1 = (
+            f"  {C_RED_HOT}[A/Y/Space]{RST}{C_TEXT} Rec/Pause  "
+            f"{C_CRIMSON}[X/S]{RST}{C_TEXT} Stop & Save  "
+            f"{C_CYAN}[L1/P]{RST}{C_TEXT} Play  "
+            f"{C_GREEN}[R1/T]{RST}{C_TEXT} Transcribe  "
+            f"{C_AMBER}[→/O]{RST}{C_TEXT} Open .md  "
+            f"{C_MUTED}[B/Q] Quit{RST}"
+        )
+        lines.append(f"{C_FRAME}│{RST}{foot1}{' ' * max(0, inner - _visible_len(foot1))}{C_FRAME}│{RST}")
+        lines.append(f"{C_FRAME}└{'─' * inner}┘{RST}")
+
+        return "\x1b[?2026h\x1b[H" + "\r\n".join(lines[:h]) + "\x1b[J\x1b[?2026l"
+
+    def handle_key(self, seq: str) -> None:
+        if seq in (" ", "\r", "\n", "r", "R"):
+            self.toggle_record_pause()
+        elif seq in ("\x7f", "\x08", "s", "S"):
+            self.stop_action()
+        elif seq in ("\x1b[A", "k", "K"):
+            self.move_selection(-1)
+        elif seq in ("\x1b[B", "j", "J"):
+            self.move_selection(1)
+        elif seq in ("\x1b[5~", "p", "P"):
+            self.toggle_playback()
+        elif seq in ("\x1b[6~", "t", "T"):
+            self.transcribe_selected()
+        elif seq in ("\x1b[C", "o", "O"):
+            self.open_transcript()
+        elif seq in ("\x1b", "q", "Q", "\x03"):
+            self.running = False
+
+    def shutdown(self) -> None:
+        self.running = False
+        with self.lock:
+            if self.state in ("recording", "paused"):
+                self._finalize_recording_locked()
+            if self.state == "playing":
+                self._stop_playback_locked()
+        self.stop_mic_monitor()
+
+
+def _visible_len(ansi_text: str) -> int:
+    total = 0
+    i = 0
+    n = len(ansi_text)
+    while i < n:
+        if ansi_text[i] == "\x1b":
+            i += 1
+            if i < n and ansi_text[i] == "[":
+                i += 1
+                while i < n and not ("@" <= ansi_text[i] <= "~"):
+                    i += 1
+                i += 1
+            continue
+        total += 1
+        i += 1
+    return total
+
+
+def read_key(fd: int, timeout: float) -> str | None:
+    rlist, _, _ = select.select([fd], [], [], timeout)
+    if not rlist:
+        return None
+    ch = os.read(fd, 1).decode("utf-8", errors="ignore")
+    if ch == "\x1b":
+        # Check for CSI escape sequence (arrows, PgUp/PgDn)
+        r2, _, _ = select.select([fd], [], [], 0.015)
+        if r2:
+            rest = os.read(fd, 8).decode("utf-8", errors="ignore")
+            return ch + rest
+    return ch
+
+
+def run_tui(recordings_dir: pathlib.Path) -> int:
+    app = ReelApp(recordings_dir=recordings_dir, enable_audio=True)
+    app.start_mic_monitor()
+
+    fd = sys.stdin.fileno()
+    old_term = termios.tcgetattr(fd)
+
+    def _on_sig(_signum, _frame):
+        app.running = False
+
+    signal.signal(signal.SIGTERM, _on_sig)
+    signal.signal(signal.SIGINT, _on_sig)
+
+    try:
+        tty.setraw(fd)
+        sys.stdout.write("\x1b[?1049h\x1b[?25l")
+        sys.stdout.flush()
+        last = time.monotonic()
+        while app.running:
+            now = time.monotonic()
+            dt = max(0.001, min(0.1, now - last))
+            last = now
+            app.tick(dt)
+            sz = shutil.get_terminal_size((90, 28))
+            sys.stdout.write(app.render(sz.columns, sz.lines))
+            sys.stdout.flush()
+            key = read_key(fd, 1.0 / 30.0)
+            if key is not None:
+                app.handle_key(key)
+    finally:
+        app.shutdown()
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_term)
+        sys.stdout.write("\x1b[?25h\x1b[?1049l")
+        sys.stdout.flush()
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="MarkyDeck Reel-to-Reel TUI Recorder")
+    parser.add_argument(
+        "--dir",
+        type=pathlib.Path,
+        default=None,
+        help="Recordings directory (default: $MARKYDECK_RECORDINGS_DIR or ~/Recordings)",
+    )
+    parser.add_argument(
+        "--smoke-test",
+        action="store_true",
+        help="Render a test frame off-screen and print JSON diagnostics (for CI)",
+    )
+    args = parser.parse_args()
+
+    rec_dir = (
+        args.dir.expanduser()
+        if args.dir
+        else pathlib.Path(
+            os.environ.get("MARKYDECK_RECORDINGS_DIR", str(pathlib.Path.home() / "Recordings"))
+        ).expanduser()
+    )
+
+    if args.smoke_test:
+        app = ReelApp(recordings_dir=rec_dir, enable_audio=False)
+        app.state = "recording"
+        app.recorded_bytes = BYTES_PER_SEC * 92
+        app.vu_level = 0.72
+        app.vu_peak = 0.88
+        app.vu_db = -9.5
+        app.tick(0.033)
+        frame = app.render(92, 28)
+        reel = render_braille_reel(18, 8, 0.5, 0.7, C_RED_HOT)
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "recordings_dir": str(rec_dir),
+                    "frame_bytes": len(frame),
+                    "has_rec_badge": "REC" in frame,
+                    "has_braille": any("\u2800" <= ch <= "\u28ff" for ch in "".join(reel)),
+                    "reel_rows": len(reel),
+                }
+            )
+        )
+        return 0
+
+    return run_tui(rec_dir)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

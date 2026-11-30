@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=MarkyDeck Reel
+GenericName=Audio Recorder
+Comment=Handheld reel-to-reel audio recorder with offline Parakeet v3 transcription
+Exec=xdg-terminal-exec --app-id=markydeck-reel -e /usr/local/bin/markydeck-reel
+Icon=audio-input-microphone
+Terminal=false
+Categories=AudioVideo;Audio;Recorder;
+Keywords=reel;tape;recorder;voice;memo;meeting;transcribe;
+StartupWMClass=markydeck-reel

@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""MarkyDeck Offline Chunked Audio Transcriber (Parakeet TDT 0.6B v3 int8).
+
+Transcribes short or long WAV recordings offline in bounded chunks (~45s each)
+so hour-long meetings transcribe cleanly with low RAM, writing a formatted
+Markdown document right beside the audio file.
+
+Usage:
+  markydeck-transcribe <audio.wav> [--out <file.md>] [--chunk-secs 45]
+  markydeck-transcribe --dry-run <audio.wav>
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import math
+import os
+import pathlib
+import sys
+import time
+import wave
+
+DEFAULT_MODEL_DIR = (
+    pathlib.Path.home()
+    / ".local/share/markydeck-voice/models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
+)
+
+
+def fmt_timestamp(seconds: float) -> str:
+    total = max(0, int(seconds))
+    hrs, rem = divmod(total, 3600)
+    mins, secs = divmod(rem, 60)
+    if hrs:
+        return f"{hrs:02d}:{mins:02d}:{secs:02d}"
+    return f"{mins:02d}:{secs:02d}"
+
+
+def inspect_wav(wav_path: pathlib.Path, chunk_secs: int) -> dict:
+    with wave.open(str(wav_path), "rb") as w:
+        channels = w.getnchannels()
+        sampwidth = w.getsampwidth()
+        framerate = w.getframerate()
+        nframes = w.getnframes()
+    duration = (nframes / framerate) if framerate else 0.0
+    chunk_frames = max(1, int(framerate * max(5, chunk_secs)))
+    num_chunks = max(1, math.ceil(nframes / chunk_frames)) if nframes > 0 else 0
+    return {
+        "path": str(wav_path),
+        "channels": channels,
+        "sampwidth": sampwidth,
+        "framerate": framerate,
+        "nframes": nframes,
+        "duration_secs": round(duration, 2),
+        "chunk_secs": chunk_secs,
+        "chunks": num_chunks,
+    }
+
+
+def render_markdown(
+    wav_path: pathlib.Path,
+    duration_secs: float,
+    segments: list[tuple[float, str]],
+    elapsed_secs: float,
+) -> str:
+    mtime = datetime.datetime.fromtimestamp(wav_path.stat().st_mtime).astimezone()
+    lines = [
+        f"# Recording — {wav_path.stem}",
+        "",
+        f"- **Date:** {mtime.strftime('%Y-%m-%d %H:%M:%S %Z')}",
+        f"- **Audio:** `{wav_path.name}`",
+        f"- **Duration:** {fmt_timestamp(duration_secs)}",
+        f"- **Transcribed:** offline via Parakeet TDT 0.6B v3 ({elapsed_secs:.1f}s)",
+        "",
+        "---",
+        "",
+    ]
+    if not segments:
+        lines.append("*(No speech detected.)*")
+        lines.append("")
+    else:
+        for start_s, text in segments:
+            lines.append(f"**[{fmt_timestamp(start_s)}]** {text}")
+            lines.append("")
+    return "\n".join(lines)
+
+
+def transcribe_wav(
+    wav_path: pathlib.Path,
+    out_path: pathlib.Path,
+    chunk_secs: int,
+    model_dir: pathlib.Path,
+    threads: int,
+) -> int:
+    import numpy as np
+    import sherpa_onnx
+
+    if not model_dir.is_dir():
+        print(f"markydeck-transcribe: model directory not found: {model_dir}", file=sys.stderr, flush=True)
+        return 2
+
+    info = inspect_wav(wav_path, chunk_secs)
+    if info["sampwidth"] != 2:
+        print(f"markydeck-transcribe: expected 16-bit PCM WAV (got {info['sampwidth']*8}-bit)", file=sys.stderr, flush=True)
+        return 2
+
+    t0 = time.monotonic()
+    print("PROGRESS 0/1 loading-model", flush=True)
+    recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
+        encoder=str(model_dir / "encoder.int8.onnx"),
+        decoder=str(model_dir / "decoder.int8.onnx"),
+        joiner=str(model_dir / "joiner.int8.onnx"),
+        tokens=str(model_dir / "tokens.txt"),
+        num_threads=threads,
+        model_type="nemo_transducer",
+    )
+
+    segments: list[tuple[float, str]] = []
+    framerate = info["framerate"]
+    channels = info["channels"]
+    total_chunks = max(1, info["chunks"])
+    chunk_frames = max(1, int(framerate * max(5, chunk_secs)))
+
+    with wave.open(str(wav_path), "rb") as w:
+        for idx in range(info["chunks"]):
+            start_frame = idx * chunk_frames
+            raw = w.readframes(chunk_frames)
+            if not raw:
+                break
+            samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+            if channels > 1:
+                samples = samples.reshape(-1, channels).mean(axis=1)
+            # Linear resample to 16 kHz if recorded at another rate
+            target_sr = 16000
+            if framerate != target_sr and len(samples) > 1:
+                new_len = max(1, int(round(len(samples) * target_sr / framerate)))
+                xp = np.linspace(0.0, 1.0, len(samples), dtype=np.float32)
+                x_new = np.linspace(0.0, 1.0, new_len, dtype=np.float32)
+                samples = np.interp(x_new, xp, samples).astype(np.float32)
+                sr = target_sr
+            else:
+                sr = framerate
+
+            stream = recognizer.create_stream()
+            stream.accept_waveform(sr, samples)
+            recognizer.decode_stream(stream)
+            text = stream.result.text.strip()
+            if text:
+                segments.append((start_frame / framerate, text))
+            print(f"PROGRESS {idx + 1}/{total_chunks} transcribing", flush=True)
+
+    elapsed = time.monotonic() - t0
+    md = render_markdown(wav_path, info["duration_secs"], segments, elapsed)
+    out_path.write_text(md, encoding="utf-8")
+    print(f"DONE {out_path}", flush=True)
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Offline chunked Parakeet v3 WAV transcriber")
+    parser.add_argument("wav", type=pathlib.Path, help="Input WAV recording")
+    parser.add_argument("--out", type=pathlib.Path, default=None, help="Output Markdown file (default: <wav>.md)")
+    parser.add_argument("--chunk-secs", type=int, default=45, help="Chunk duration in seconds (default: 45)")
+    parser.add_argument("--dry-run", action="store_true", help="Inspect WAV and print chunk plan as JSON")
+    args = parser.parse_args()
+
+    wav_path = args.wav.expanduser()
+    if not wav_path.is_file():
+        print(f"markydeck-transcribe: file not found: {wav_path}", file=sys.stderr)
+        return 2
+
+    out_path = args.out.expanduser() if args.out else wav_path.with_suffix(".md")
+    if args.dry_run:
+        info = inspect_wav(wav_path, args.chunk_secs)
+        info["out"] = str(out_path)
+        print(json.dumps(info))
+        return 0
+
+    model_dir = pathlib.Path(os.environ.get("MARKYDECK_VOICE_MODEL_DIR", str(DEFAULT_MODEL_DIR)))
+    threads = int(os.environ.get("MARKYDECK_VOICE_THREADS", "4"))
+    return transcribe_wav(wav_path, out_path, args.chunk_secs, model_dir, threads)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

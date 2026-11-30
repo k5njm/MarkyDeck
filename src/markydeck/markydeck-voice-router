@@ -60,6 +60,10 @@ APP_PHONETIC_ALIASES: dict[str, str] = {
     "vs code": "vscodium",
     "vs codium": "vscodium",
     "codium": "vscodium",
+    "reel": "markydeck reel",
+    "real": "markydeck reel",
+    "recorder": "markydeck reel",
+    "audio recorder": "markydeck reel",
 }
 
 

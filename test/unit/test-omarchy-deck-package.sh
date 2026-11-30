@@ -83,7 +83,7 @@ T12_SRC="$REPO_ROOT/src/omarchy-deck-patches"
 APPLIER_SRC="$T12_SRC/omarchy-deck-apply-patches"
 SESSION_PAYLOAD_FILES=(deck-session.sh deck-input-mapper.py deck-steam-desktop.py deck_osk_layout.py deck_osk_tty.py deck_osk_wayland.py
   pizza pizza-pizza pizza-ssh pizza.txt pizza-alt-bold.txt pizza-alt-gradient.txt pizza-alt-slab.txt
-  markydeck-apps markydeck-cheatsheet markydeck-clipboard markydeck-initrd-pinpad.c markydeck-luks-tpm2-enroll markydeck-microsd-automount markydeck-pinpad-hook markydeck-pinpad.service markydeck-screenshot markydeck-voice-ctl markydeck-voice-daemon.py markydeck-voice-router markydeck-voice-setup)
+  markydeck-apps markydeck-cheatsheet markydeck-clipboard markydeck-initrd-pinpad.c markydeck-luks-tpm2-enroll markydeck-microsd-automount markydeck-pinpad-hook markydeck-pinpad.service markydeck-reel markydeck-reel.desktop markydeck-screenshot markydeck-transcribe markydeck-voice-ctl markydeck-voice-daemon.py markydeck-voice-router markydeck-voice-setup)
 C6_PACKAGE_FILES=(omarchy-deck-enable-gaming omarchy-deck-enable-gaming.desktop
   omarchy-deck-greeter.qml omarchy-deck-greeter.metadata.desktop)
 DECK_PATCHES_PY="$ISO_ROOT/overlay/configs/airootfs/usr/share/omarchy-iso/orchestrator/deck_patches.py"
@@ -602,6 +602,7 @@ for f in "${SESSION_PAYLOAD_FILES[@]}"; do
   if [[ -f "$REPO_ROOT/src/markydeck/$f" ]]; then
     case "$f" in
       *.c|*-hook|*.service) session_dests+=("usr/share/omarchy-deck/$f") ;;
+      *.desktop) session_dests+=("usr/local/share/applications/$f") ;;
       *) session_dests+=("usr/local/bin/${f%.py}") ;;
     esac
   else
@@ -629,6 +630,7 @@ for f in "${SESSION_PAYLOAD_FILES[@]}"; do
   if [[ -f "$REPO_ROOT/src/markydeck/$f" ]]; then
     case "$f" in
       *.c|*-hook|*.service) dst_path="$pkg_dst/usr/share/omarchy-deck/$f" ;;
+      *.desktop) dst_path="$pkg_dst/usr/local/share/applications/$f" ;;
       *) dst_path="$pkg_dst/usr/local/bin/${f%.py}" ;;
     esac
     cmp -s "$REPO_ROOT/src/markydeck/$f" "$dst_path" ||
