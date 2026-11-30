@@ -26,6 +26,22 @@ DEFAULT_MODEL_DIR = (
     pathlib.Path.home()
     / ".local/share/markydeck-voice/models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
 )
+DEFAULT_VENV_PYTHON = pathlib.Path.home() / ".local/share/markydeck-voice/.venv/bin/python"
+
+
+def _ensure_voice_venv() -> None:
+    """Re-exec under markydeck-voice's .venv Python if sherpa_onnx isn't importable."""
+    try:
+        import numpy  # noqa: F401
+        import sherpa_onnx  # noqa: F401
+        return
+    except ImportError:
+        pass
+    venv_py = pathlib.Path(os.environ.get("MARKYDECK_VOICE_PYTHON", str(DEFAULT_VENV_PYTHON)))
+    if venv_py.is_file() and os.access(venv_py, os.X_OK) and os.environ.get("_MARKYDECK_REEXEC") != "1":
+        env = os.environ.copy()
+        env["_MARKYDECK_REEXEC"] = "1"
+        os.execve(str(venv_py), [str(venv_py), *sys.argv], env)
 
 
 def fmt_timestamp(seconds: float) -> str:
@@ -177,6 +193,7 @@ def main() -> int:
         print(json.dumps(info))
         return 0
 
+    _ensure_voice_venv()
     model_dir = pathlib.Path(os.environ.get("MARKYDECK_VOICE_MODEL_DIR", str(DEFAULT_MODEL_DIR)))
     threads = int(os.environ.get("MARKYDECK_VOICE_THREADS", "4"))
     return transcribe_wav(wav_path, out_path, args.chunk_secs, model_dir, threads)

@@ -129,5 +129,11 @@ with tempfile.TemporaryDirectory() as td:
           (auto_wav.is_file(), round(reel_mod.wav_duration(auto_wav), 1)),
           (True, 1.0))
 
+    # 7. Multiline status messages are flattened so frame height never overflows
+    app.set_status("Line one\nLine two\r\nLine three")
+    check("set_status flattens newlines to single line", "\n" not in app.status_msg and "\r" not in app.status_msg, True)
+    frame_lines = app.render(90, 26).split("\r\n")
+    check("rendered frame never exceeds terminal height", len(frame_lines) <= 26, True)
+
 print(f"\n{'PASS' if FAILURES == 0 else 'FAILED'} — {FAILURES} failure(s)")
 sys.exit(1 if FAILURES else 0)

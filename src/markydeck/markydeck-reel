@@ -336,7 +336,7 @@ class ReelApp:
         self.last_disk_check = time.monotonic()
 
     def set_status(self, msg: str, color: str = C_TEXT) -> None:
-        self.status_msg = msg
+        self.status_msg = " ".join(msg.replace("\r", "\n").splitlines()).strip()
         self.status_color = color
 
     # --- PipeWire live mic capture thread ---
@@ -583,7 +583,8 @@ class ReelApp:
                                 self.transcribe_pct = min(99, max(0, pct))
                                 self.transcribe_stage = parts[2] if len(parts) > 2 else ""
             rc = proc.wait()
-            err = proc.stderr.read().strip() if proc.stderr else ""
+            err_lines = [ln.strip() for ln in (proc.stderr.read() if proc.stderr else "").splitlines() if ln.strip()]
+            err_summary = err_lines[-1] if err_lines else str(rc)
             with self.lock:
                 self.transcribing_path = None
                 self.transcribe_pct = 0
@@ -591,7 +592,7 @@ class ReelApp:
                 if rc == 0:
                     self.set_status(f"Transcribed -> {wav_path.with_suffix('.md').name} (press O / → to open)", C_GREEN)
                 else:
-                    self.set_status(f"Transcribe failed: {err[:60] or rc}", C_RED_HOT)
+                    self.set_status(f"Transcribe failed: {err_summary[:70]}", C_RED_HOT)
         except Exception as exc:
             with self.lock:
                 self.transcribing_path = None
