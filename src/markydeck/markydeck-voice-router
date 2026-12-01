@@ -276,7 +276,7 @@ def match_command(
         if rem is not None:
             return rem
 
-    # --- Move window to workspace 1..5 ---
+    # --- Move window to workspace 1..10 ---
     m = re.match(
         r"^(?:move|send)(?:\s+(?:this|active|current)?\s*window)?\s+(?:to\s+)?"
         r"(?:workspace\s+)?([a-z0-9]+)$",
@@ -284,21 +284,21 @@ def match_command(
     )
     if m:
         ws = _parse_int(m.group(1))
-        if ws is not None and 1 <= ws <= 5:
+        if ws is not None and 1 <= ws <= 10:
             return CommandMatch(
                 label=f"Move to Workspace {ws}",
                 icon="󱂬",
                 argv=["hyprctl", "dispatch", f'hl.dsp.window.move({{ workspace = "{ws}", follow = true }})'],
             )
 
-    # --- Switch workspace 1..5 ---
+    # --- Switch workspace 1..10 ---
     m = re.match(
         r"^(?:(?:go|switch)\s+to\s+)?(?:workspace|desktop|space)\s+([a-z0-9]+)$",
         norm,
     )
     if m:
         ws = _parse_int(m.group(1))
-        if ws is not None and 1 <= ws <= 5:
+        if ws is not None and 1 <= ws <= 10:
             return CommandMatch(
                 label=f"Workspace {ws}",
                 icon="󱂬",
@@ -383,8 +383,13 @@ def match_command(
         )
 
     # --- Built-in Apps, Web & Menus ---
+    csbox_bin = os.environ.get("MARKYDECK_CSBOX", "").strip()
     if re.fullmatch(r"(?:open\s+|new\s+|launch\s+)?terminal", norm):
+        if csbox_bin:
+            return CommandMatch(label="Terminal", icon="󰆍", argv=[csbox_bin, "active-run", "term"])
         return CommandMatch(label="Terminal", icon="󰆍", argv=["omarchy-launch-terminal"])
+    if re.fullmatch(r"(?:open\s+|switch\s+to\s+|go\s+to\s+|focus\s+)?(?:browser|web\s*browser)", norm) and csbox_bin:
+        return CommandMatch(label="Browser", icon="󰖟", argv=[csbox_bin, "active-run", "browser"])
     if re.fullmatch(r"(?:open\s+|switch\s+to\s+|go\s+to\s+|focus\s+)?(?:firefox|browser|web\s*browser)", norm):
         return CommandMatch(
             label="Firefox",

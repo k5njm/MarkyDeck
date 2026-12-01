@@ -48,6 +48,9 @@ for phrase, ws in [
     ("go to workspace to", "2"),
     ("workspace for", "4"),
     ("desktop 5", "5"),
+    ("workspace six", "6"),
+    ("switch to workspace 7", "7"),
+    ("workspace ten", "10"),
 ]:
     rc, data = run_router(phrase)
     check(f"{phrase!r} -> workspace {ws}",
@@ -58,6 +61,11 @@ rc, data = run_router("move window to workspace 3")
 check("move window to workspace 3",
       (rc, data["argv"]),
       (0, ["hyprctl", "dispatch", 'hl.dsp.window.move({ workspace = "3", follow = true })']))
+
+rc, data = run_router("move window to workspace six")
+check("move window to workspace six",
+      (rc, data["argv"]),
+      (0, ["hyprctl", "dispatch", 'hl.dsp.window.move({ workspace = "6", follow = true })']))
 
 rc, data = run_router("next workspace")
 check("next workspace", (rc, data["argv"]), (0, ["hyprctl", "dispatch", 'hl.dsp.focus({ workspace = "m+1" })']))
@@ -208,7 +216,7 @@ for chatter in [
     "hello world",
     "close",
     "lock",
-    "workspace 9",
+    "workspace 11",
     "I think we should close the deal later",
     "gaming is fun",
 ]:

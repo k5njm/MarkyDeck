@@ -7,6 +7,6 @@ s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.settimeout(2)
 s.connect(f"/run/user/{os.getuid()}/markydeck-voice.sock")
 s.sendall(sys.argv[1].encode())
-if sys.argv[1] == "status":
+if sys.argv[1] in ("status", "mode"):
     print(s.recv(64).decode())
 ' "$cmd"
