@@ -1,0 +1,20 @@
+# 0060-network-wifi-ux -- metadata and post-conditions.
+#
+# Improves Desktop Mode Wi-Fi panel UX on handheld Steam Deck:
+#   1. Shows Wi-Fi passphrase entry in plaintext (password: false) so
+#      touch/OSK typing is legible without blind-dot typos.
+#   2. Prevents background Wi-Fi rescans from redrawing/reordering the list
+#      and resetting ListView scroll position while browsing a large list,
+#      entering a passphrase, or connecting, and scrolls the expanded
+#      passphrase row cleanly into view.
+
+requirement: operator request 2026-11-30 -- unmasked Wi-Fi password entry and scan-stable network list in Omarchy network panel
+description: shell/plugins/panels/network/Panel.qml unmasked pwField and scan-stable Wi-Fi network list
+target: shell/plugins/panels/network/Panel.qml
+
+assert_count: shell/plugins/panels/network/Panel.qml|^[[:space:]]*password: true$|0
+assert_count: shell/plugins/panels/network/Panel.qml|^[[:space:]]*password: false$|1
+assert_count: shell/plugins/panels/network/Panel.qml|function mergeStableWifiRows\(|1
+assert_count: shell/plugins/panels/network/Panel.qml|function wifiRowsVisuallyEqual\(|1
+assert_count: shell/plugins/panels/network/Panel.qml|property bool wifiSyncDeferred: false|1
+qmllint: shell/plugins/panels/network/Panel.qml

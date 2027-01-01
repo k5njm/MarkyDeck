@@ -797,11 +797,17 @@ pass "0040 asserts both directions of the timeout literal"
 # (adds an Android-style 3x4 touchscreen PIN pad beneath LockView.qml's
 # password field so handheld Steam Deck users can unlock after sleep/wake
 # without a physical keyboard; no upstream config seam exists).
+# Raised to 6 on 2026-11-30 for `0060-network-wifi-ux.patch`: unmasks Wi-Fi
+# passphrase entry (handheld touch/OSK legibility) and keeps the scrollable
+# network list stable across background rescans (defers redraws while typing,
+# connecting, or dragging; preserves row order and scroll position; scrolls
+# the expanded passphrase row into view). No upstream config seam exists for
+# either behaviour in Omarchy's bundled `shell/plugins/panels/network/Panel.qml`.
 n_patches=$(find "$PATCH_DIR" -name '*.patch' | wc -l)
-[[ $n_patches -le 5 ]] ||
-  fail "the runtime patch budget is 5 (MarkyDeck Phase 3: added 0050-lock-touch-pinpad)" \
-    "$n_patches patches -- a sixth has to argue for itself first"
-pass "$n_patches shipped patches, each with a well-formed .meta, within the budget of 5"
+[[ $n_patches -le 6 ]] ||
+  fail "the runtime patch budget is 6 (added 0060-network-wifi-ux)" \
+    "$n_patches patches -- a seventh has to argue for itself first"
+pass "$n_patches shipped patches, each with a well-formed .meta, within the budget of 6"
 
 # --- 17. the container e2e exists and is wired to the same payload ----------
 

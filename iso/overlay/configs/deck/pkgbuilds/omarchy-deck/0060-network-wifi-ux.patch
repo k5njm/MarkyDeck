@@ -1,0 +1,168 @@
+--- a/shell/plugins/panels/network/Panel.qml
++++ b/shell/plugins/panels/network/Panel.qml
+@@ -73,6 +73,12 @@
+   property var wifiNetworks: []
+   property bool scanning: false
+   property bool wifiStationAvailable: false
++  // MarkyDeck Wi-Fi UX: keep list order and scroll position stable across
++  // background rescans, and defer redraws while typing/connecting/scrolling.
++  property bool wifiSyncDeferred: false
++  property bool wifiResetOrder: true
++  property bool wifiSyncing: false
++  property var wifiListView: null
+   property string dnsProvider: ""
+   property string pendingDnsProvider: ""
+   // Wi-Fi band state from `omarchy-network-band`. `bandCurrent` is the band
+@@ -300,7 +306,7 @@
+   property var scannerDevice: null
+ 
+   function setScannerEnabled(enabled) {
+-    var nextDevice = opened ? wifiDevice : null
++    var nextDevice = (opened && passwordSsid === "" && actionKind === "") ? wifiDevice : null
+ 
+     if (scannerDevice && scannerDevice !== nextDevice)
+       scannerDevice.scannerEnabled = false
+@@ -343,6 +349,8 @@
+       routerPingLatency = -1
+       internetPingLatency = -1
+       internetPingPacketLoss = 0
++      wifiSyncDeferred = false
++      wifiResetOrder = true
+       setScannerEnabled(false)
+     }
+   }
+@@ -354,7 +362,24 @@
+   onPasswordSsidChanged: {
+     if (passwordSsid === "" && opened) {
+       passwordText = ""
++      if (actionKind === "") {
++        setScannerEnabled(true)
++        if (wifiSyncDeferred) syncWifiNetworks()
++      }
+       Qt.callLater(function() { if (keyCatcher) keyCatcher.forceActiveFocus() })
++    } else if (passwordSsid !== "") {
++      setScannerEnabled(false)
++      var idx = wifiIndexForSsid(passwordSsid)
++      if (idx >= 0) {
++        selectedIndex = idx
++        focusSection = "wifi"
++        Qt.callLater(function() {
++          if (root.wifiListView && root.passwordSsid !== "") {
++            var currentIdx = root.wifiIndexForSsid(root.passwordSsid)
++            if (currentIdx >= 0) root.wifiListView.positionViewAtIndex(currentIdx, ListView.Contain)
++          }
++        })
++      }
+     }
+   }
+ 
+@@ -592,6 +617,46 @@
+     return null
+   }
+ 
++  function mergeStableWifiRows(sortedNets) {
++    var shouldFreeze = opened && !wifiResetOrder && wifiNetworks.length > 0
++    if (opened) wifiResetOrder = false
++    if (!shouldFreeze) return sortedNets
++
++    var prevIndex = {}
++    for (var i = 0; i < wifiNetworks.length; i++) {
++      var prev = wifiNetworks[i]
++      if (prev && prevIndex[prev.ssid] === undefined) prevIndex[prev.ssid] = i
++    }
++
++    var merged = sortedNets.slice()
++    merged.sort(function(a, b) {
++      if (a.connected !== b.connected) return a.connected ? -1 : 1
++      if (a.known !== b.known) return a.known ? -1 : 1
++      var ia = prevIndex[a.ssid]
++      var ib = prevIndex[b.ssid]
++      var hasA = ia !== undefined
++      var hasB = ib !== undefined
++      if (hasA && hasB) return ia - ib
++      if (hasA !== hasB) return hasA ? -1 : 1
++      return b.signal - a.signal
++    })
++    return merged
++  }
++
++  function wifiRowsVisuallyEqual(a, b) {
++    if (!a || !b || a.length !== b.length) return false
++    for (var i = 0; i < a.length; i++) {
++      var x = a[i]
++      var y = b[i]
++      if (!x || !y) return false
++      if (x.ssid !== y.ssid || x.connected !== y.connected || x.known !== y.known || x.security !== y.security)
++        return false
++      if (wifiIconFor(x.signal) !== wifiIconFor(y.signal))
++        return false
++    }
++    return true
++  }
++
+   function syncWifiNetworks() {
+     var nets = []
+     var networks = wifiNetworkObjects || []
+@@ -603,9 +668,39 @@
+       var row = Model.wifiRow(network)
+       if (row) nets.push(row)
+     }
+-    wifiNetworks = Model.sortWifiRows(nets)
+     wifiStationAvailable = !!wifiDevice
+     scanning = false
++
++    if (passwordSsid !== "" || actionKind !== "" || (wifiListView && (wifiListView.moving || wifiListView.dragging))) {
++      wifiSyncDeferred = true
++      return
++    }
++    wifiSyncDeferred = false
++
++    var next = mergeStableWifiRows(Model.sortWifiRows(nets))
++    if (wifiRowsVisuallyEqual(wifiNetworks, next)) return
++
++    var list = wifiListView
++    var savedY = list ? list.contentY : 0
++    var anchorSsid = (selectedIndex >= 0 && selectedIndex < wifiNetworks.length && wifiNetworks[selectedIndex])
++      ? wifiNetworks[selectedIndex].ssid : ""
++
++    wifiSyncing = true
++    wifiNetworks = next
++    if (anchorSsid !== "") {
++      var anchorIdx = wifiIndexForSsid(anchorSsid)
++      if (anchorIdx >= 0) selectedIndex = anchorIdx
++    }
++    if (list && savedY > 0) {
++      var maxY = Math.max(0, list.contentHeight - list.height)
++      list.contentY = Math.min(savedY, maxY)
++      Qt.callLater(function() {
++        if (!root.wifiListView || root.passwordSsid !== "") return
++        var deferredMaxY = Math.max(0, root.wifiListView.contentHeight - root.wifiListView.height)
++        root.wifiListView.contentY = Math.min(savedY, deferredMaxY)
++      })
++    }
++    wifiSyncing = false
+   }
+ 
+   function wifiSectionTitle(index) {
+@@ -1488,7 +1583,11 @@
+ 
+         model: root.wifiStationAvailable ? root.wifiNetworks : []
+         currentIndex: root.selectedIndex
+-        onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
++        onCurrentIndexChanged: if (currentIndex >= 0 && !root.wifiSyncing) positionViewAtIndex(currentIndex, ListView.Contain)
++        onMovingChanged: if (!moving && !dragging && root.wifiSyncDeferred) root.syncWifiNetworks()
++        onDraggingChanged: if (!moving && !dragging && root.wifiSyncDeferred) root.syncWifiNetworks()
++        Component.onCompleted: root.wifiListView = networkList
++        Component.onDestruction: if (root.wifiListView === networkList) root.wifiListView = null
+ 
+         // Wrapper takes the required props from ListView's delegate context
+         // (which doesn't bind into nested `component` declarations like
+@@ -1870,7 +1969,7 @@
+         anchors.bottom: parent.bottom
+         anchors.bottomMargin: Style.spacing.rowGap / 2
+         anchors.rightMargin: Style.space(6)
+-        password: true
++        password: false
+         placeholderText: "Passphrase"
+         font.family: Style.font.family
+         font.pixelSize: Style.font.body

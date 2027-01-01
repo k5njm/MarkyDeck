@@ -18,6 +18,8 @@ context lines would let a patch pass here and reject on the device.
     sha256 282f055fdd439301c2249fc3ca579d88621080c8c4df150d6a15555b7c8581df
   default/foot/screensaver.ini         7 lines
     sha256 053150146bccb101eb2f14e0622376cff4d62563c3b1a16ae7dd8668be7ac51c
+  shell/plugins/panels/network/Panel.qml  1970 lines
+    sha256 84d81680cfd2e06b4f07d40129c7e40e6e173e9d4794471c003e14a8f1b1e693
 
 Replaces test/fixtures/t12-omarchy-f0020448ca87 (the 4.0.0 pin), retired
 2026-09-17 with the 4.0.4 rebase. All three files are byte-identical between

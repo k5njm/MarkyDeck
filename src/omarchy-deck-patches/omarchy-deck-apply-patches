@@ -421,9 +421,19 @@ run_postconditions() {
       postcondition_failures+=("qmllint target missing: $root/$file")
       continue
     fi
-    if ! qmllint_out=$("$qmllint_bin" "$root/$file" 2>&1); then
+    # Qt6 qmllint resolves a root type against the file's own basename via
+    # implicit directory import -- linting `Panel.qml` whose root item is
+    # `Panel { ... }` recurses infinitely and hangs. Copy to a lowercase
+    # scratch filename (illegal as a QML type name) so qmllint validates
+    # syntax and semantics without self-importing the file under test.
+    local lint_dir lint_tmp
+    lint_dir=$(mktemp -d)
+    lint_tmp="$lint_dir/omarchy-deck-qmllint-target.qml"
+    cat "$root/$file" >"$lint_tmp"
+    if ! qmllint_out=$("$qmllint_bin" "$lint_tmp" 2>&1); then
       postcondition_failures+=("qmllint ($qmllint_bin) rejected $file after the patch applied: ${qmllint_out}")
     fi
+    rm -rf "$lint_dir"
   done
 
   [[ ${#postcondition_failures[@]} -eq 0 ]]
