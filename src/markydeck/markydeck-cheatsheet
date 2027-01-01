@@ -60,6 +60,7 @@ cat <<'\''EOF'\''
   APPS, WINDOWS & HARDWARE
     STEAM tap: Apps   QAM ⋯: Omarchy Menu   STEAM+X: OSK   STEAM+Y: Close
     STEAM+B: Term     STEAM+A: Browser      R2/L2: Left/Right Click
+    Left Pad: Slide = 2D Scroll · Tap = Left Click · Hold = Radial Menu
     STEAM + R-Stick ↔: Workspaces (1..5)    STEAM + L-Stick ↕: Brightness
     WS 1: Herdr   WS 2: Zulip   WS 3: Firefox   WS 4: VSCodium
 

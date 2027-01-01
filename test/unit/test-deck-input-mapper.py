@@ -360,14 +360,19 @@ check("STEAM+X toggles the OSK and opens NO menu", mm.pending_actions, ["toggle-
 _PLAIN_UNDER_STEAM = e.BTN_START
 check("the button this is spelled with is genuinely NOT a chord partner",
       _PLAIN_UNDER_STEAM in m.CHORD_PRESSES, False)
-mm = fresh()
-mm.translate(e.EV_KEY, e.BTN_MODE, 1, 0.0)
-check("a non-partner pressed under STEAM still sends its own key",
-      mm.translate(e.EV_KEY, _PLAIN_UNDER_STEAM, 1, 0.1),
-      [(m.BUTTON_MAP[_PLAIN_UNDER_STEAM], 1)])
-mm.translate(e.EV_KEY, _PLAIN_UNDER_STEAM, 0, 0.2)
-mm.translate(e.EV_KEY, e.BTN_MODE, 0, 0.3)
-check("...and it is still a chord, not a tap: no menu", mm.pending_actions, [])
+_orig_resolve_md = m._resolve_markydeck_bin
+m._resolve_markydeck_bin = lambda _name: None
+try:
+    mm = fresh()
+    mm.translate(e.EV_KEY, e.BTN_MODE, 1, 0.0)
+    check("a non-partner pressed under STEAM still sends its own key",
+          mm.translate(e.EV_KEY, _PLAIN_UNDER_STEAM, 1, 0.1),
+          [(m.BUTTON_MAP[_PLAIN_UNDER_STEAM], 1)])
+    mm.translate(e.EV_KEY, _PLAIN_UNDER_STEAM, 0, 0.2)
+    mm.translate(e.EV_KEY, e.BTN_MODE, 0, 0.3)
+    check("...and it is still a chord, not a tap: no menu", mm.pending_actions, [])
+finally:
+    m._resolve_markydeck_bin = _orig_resolve_md
 
 mm = fresh()
 mm.translate(e.EV_KEY, e.BTN_MODE, 1, 0.0)
@@ -1686,18 +1691,17 @@ check("right steps to the next NUMBER, windows or not",
       m.next_workspace_id(1, _IDS, m.WORKSPACE_STICK_RIGHT), 2)
 check("left steps to the previous number, windows or not",
       m.next_workspace_id(2, _IDS, -m.WORKSPACE_STICK_RIGHT), 1)
-# 🔴 FIXED RING 1..5, BY OPERATOR DECISION 2026-09-17: windows change nothing,
-# an empty desktop behaves exactly like a full one. Left from 1 and right
-# from 5 stop dead (no workspace 0, no workspace 6) -- like SUPER+TAB.
+# Ring 1..5 wraps at both ends (5 -> 1 on right, 1 -> 5 on left), and any
+# occupied extra workspaces 6..10 extend the ring before wrapping back to 1.
 check("🔴 right from 2 lands on 3 whether or not it has windows",
       m.next_workspace_id(2, [1, 2], m.WORKSPACE_STICK_RIGHT), 3)
-check("...and left from 1 stops dead (no workspace 0)",
-      m.next_workspace_id(1, _IDS, -m.WORKSPACE_STICK_RIGHT), None)
-check("right from 5 stops dead (no workspace 6)",
-      m.next_workspace_id(5, [1, 5], m.WORKSPACE_STICK_RIGHT), None)
+check("...and left from 1 wraps around to 5",
+      m.next_workspace_id(1, _IDS, -m.WORKSPACE_STICK_RIGHT), 5)
+check("right from 5 wraps around back to 1",
+      m.next_workspace_id(5, [1, 5], m.WORKSPACE_STICK_RIGHT), 1)
 check("left from 5 steps down regardless of windows",
       m.next_workspace_id(5, [1, 5], -m.WORKSPACE_STICK_RIGHT), 4)
-# The existing set is IGNORED entirely: gaps change nothing, empties are
+# The existing set is IGNORED inside 1..5: gaps change nothing, empties are
 # ordinary landing pads inside 1..5.
 check("the existing set is ignored -- gaps change nothing",
       [m.next_workspace_id(1, [1, 4, 7], m.WORKSPACE_STICK_RIGHT),
@@ -1705,44 +1709,55 @@ check("the existing set is ignored -- gaps change nothing",
        m.next_workspace_id(3, [1, 4, 7], -m.WORKSPACE_STICK_RIGHT)],
       [2, 4, 2])
 # A SINGLE existing workspace is not special either: either direction steps
-# to the neighbour inside 1..5.
+# to the neighbour inside 1..5 (wrapping at the ends).
 check("right from a SINGLE workspace steps to the neighbour",
       m.next_workspace_id(1, [1], m.WORKSPACE_STICK_RIGHT), 2)
 check("...from a higher single too",
       m.next_workspace_id(4, [4], m.WORKSPACE_STICK_RIGHT), 5)
 check("left from a single above 1 steps down",
       m.next_workspace_id(3, [3], -m.WORKSPACE_STICK_RIGHT), 2)
-check("left from a single 1 stops dead",
-      m.next_workspace_id(1, [1], -m.WORKSPACE_STICK_RIGHT), None)
-check("right from a single 5 stops dead",
-      m.next_workspace_id(5, [5], m.WORKSPACE_STICK_RIGHT), None)
+check("left from a single 1 wraps to 5",
+      m.next_workspace_id(1, [1], -m.WORKSPACE_STICK_RIGHT), 5)
+check("right from a single 5 wraps back to 1",
+      m.next_workspace_id(5, [5], m.WORKSPACE_STICK_RIGHT), 1)
 # An EMPTY list is a transient read (vacated workspaces vanish), not a dead
 # end: the step still lands on the adjacent number inside 1..5.
 check("an empty list still steps from current -- it is a transient, not a "
       "dead end",
       [m.next_workspace_id(1, [], 1), m.next_workspace_id(5, [], -1)],
       [2, 4])
-# 🔴 NO GHOST, STRUCTURALLY: the target is N+-1 clamped to the fixed 1..5,
-# so nothing outside the bar can ever dispatch.
+# 🔴 NO GHOST, STRUCTURALLY: when no 6..10 exist, the ring stays inside 1..5.
 check("🔴 stepping never dispatches outside 1..5",
       [1 <= m.next_workspace_id(n, [1, 2, 3], d) <= 5
-       for n in (1, 3, 4, 5) for d in (1, -1) if m.next_workspace_id(n, [1, 2, 3], d) is not None],
-      [True] * 6)
-check("...left from 1 and right from 5 are the dead ends",
+       for n in (1, 3, 4, 5) for d in (1, -1)],
+      [True] * 8)
+check("...left from 1 wraps to 5 and right from 5 wraps to 1",
       [m.next_workspace_id(1, [1, 2, 3], -m.WORKSPACE_STICK_RIGHT),
        m.next_workspace_id(5, [1, 2, 3], m.WORKSPACE_STICK_RIGHT)],
-      [None, None])
-# 🔴 GHOST RECOVERY: a ghost 6+ left by an older build folds positionally
-# 6 folds to 1: right lands 2, left runs to 0 and stops dead.
-check("🔴 a ghost 6 left by an older build folds back inside, never to 7",
-      [m.next_workspace_id(6, [1, 2, 6], m.WORKSPACE_STICK_RIGHT),
-       m.next_workspace_id(6, [1, 2, 6], -m.WORKSPACE_STICK_RIGHT)],
-      [2, None])
+      [5, 1])
+# Occupied workspaces above 5 (e.g. client sandboxes on 6, 7) extend the ring
+# without creating empty ghost workspaces, and wrap back to 1 at the top.
+check("existing workspace 6 is reachable from 5, wraps to 1 on right, and returns to 5 on left",
+      [m.next_workspace_id(5, [1, 2, 6], m.WORKSPACE_STICK_RIGHT),
+       m.next_workspace_id(6, [1, 2, 6], m.WORKSPACE_STICK_RIGHT),
+       m.next_workspace_id(6, [1, 2, 6], -m.WORKSPACE_STICK_RIGHT),
+       m.next_workspace_id(1, [1, 2, 6], -m.WORKSPACE_STICK_RIGHT)],
+      [6, 1, 5, 6])
+check("occupied 7 without 6 jumps 5 <-> 7 and wraps 7 -> 1 without creating ghost 6",
+      [m.next_workspace_id(5, [1, 4, 7], m.WORKSPACE_STICK_RIGHT),
+       m.next_workspace_id(7, [1, 4, 7], -m.WORKSPACE_STICK_RIGHT),
+       m.next_workspace_id(7, [1, 4, 7], m.WORKSPACE_STICK_RIGHT)],
+      [7, 5, 1])
+check("occupied 6 and 7 walk cleanly 5 <-> 6 <-> 7",
+      [m.next_workspace_id(5, [1, 6, 7], m.WORKSPACE_STICK_RIGHT),
+       m.next_workspace_id(6, [1, 6, 7], m.WORKSPACE_STICK_RIGHT),
+       m.next_workspace_id(7, [1, 6, 7], -m.WORKSPACE_STICK_RIGHT)],
+      [6, 7, 6])
 # Being on the scratchpad folds positionally into 1..5 the same way.
-check("stepping from the scratchpad folds into 1..5",
+check("stepping from the scratchpad folds into 1..5 (wrapping left to 5)",
       [m.next_workspace_id(-99, [1, 2], m.WORKSPACE_STICK_RIGHT),
        m.next_workspace_id(-99, [1, 2], -m.WORKSPACE_STICK_RIGHT)],
-      [2, None])
+      [2, 5])
 
 # --- reading that state: bounded, and never fatal ----------------------------
 
@@ -1823,15 +1838,13 @@ def ws_reader(current, ids):
     """A `read_workspace_state` that answers without a compositor."""
     return lambda: (current, ids)
 
-# Right from 5 stops dead end to end (the fixed end); an empty list is a
+# Right from 5 wraps around back to 1 end to end; an empty list is a
 # transient read and still steps.
 _result, _fake, _err = with_fake_subprocess(
     lambda: m.run_workspace("workspace-next", read=ws_reader(5, [1, 5])))
-check("right from 5 spawns nothing and explains itself",
-      ([argv for argv, _kw in _fake.calls], _result, "nowhere to go" in _err),
-      ([], False, True))
-check("...naming the fixed 1..5 ring, so the log is diagnosable",
-      "1..5" in _err, True)
+check("right from 5 wraps around back to workspace 1 end to end",
+      ([argv for argv, _kw in _fake.calls], _result, "workspace-next 5 -> 1" in _err),
+      ([m.workspace_focus_argv(1)], True, True))
 _result, _fake, _err = with_fake_subprocess(
     lambda: m.run_workspace("workspace-next", read=ws_reader(1, [])))
 check("an empty list still dispatches -- a transient, not a dead end",
@@ -1854,9 +1867,9 @@ check("a successful step reports the resolved dispatch in the journal",
 
 _result, _fake, _err = with_fake_subprocess(
     lambda: m.run_workspace("workspace-prev", read=ws_reader(1, [1, 2, 3])))
-check("🔴 left from workspace 1 STOPS DEAD end to end (no wrap to 10)",
-      ([argv for argv, _kw in _fake.calls], _result, "nowhere to go" in _err),
-      ([], False, True))
+check("left from workspace 1 wraps around to 5 end to end",
+      ([argv for argv, _kw in _fake.calls], _result, "workspace-prev 1 -> 5" in _err),
+      ([m.workspace_focus_argv(5)], True, True))
 
 _result, _fake, _err = with_fake_subprocess(
     lambda: m.run_workspace("workspace-next", dry_run=True, read=ws_reader(1, [1, 2])))
@@ -1876,15 +1889,13 @@ check("...and names the binary it needed", m.WORKSPACE_LIST_ARGV[0] in _err, Tru
 check("...and says the rest of the mapper is unaffected",
       "the rest of the mapper is unaffected" in _err, True)
 
-# Right from 5 stops dead end to end (the fixed end); an empty list is a
-# transient read and still steps.
+# Right from 5 wraps around to 1 end to end (no ghost workspace 6); an empty
+# list is a transient read and still steps.
 _result, _fake, _err = with_fake_subprocess(
     lambda: m.run_workspace("workspace-next", read=ws_reader(5, [1, 5])))
-check("right from 5 spawns nothing and explains itself",
-      ([argv for argv, _kw in _fake.calls], _result, "nowhere to go" in _err),
-      ([], False, True))
-check("...naming the fixed 1..5 ring, so the log is diagnosable",
-      "1..5" in _err, True)
+check("right from 5 wraps back to 1 (no ghost workspace 6)",
+      ([argv for argv, _kw in _fake.calls], _result, "workspace-next 5 -> 1" in _err),
+      ([m.workspace_focus_argv(1)], True, True))
 _result, _fake, _err = with_fake_subprocess(
     lambda: m.run_workspace("workspace-next", read=ws_reader(1, [])))
 check("an empty list still dispatches -- a transient, not a dead end",
@@ -3004,14 +3015,13 @@ check("clicking the on-screen Shift key emits nothing and arms the one-shot",
 #
 # ⚠️ THE RIGHT ONE IS NO LONGER SILENT HERE, and this comment is the record of
 # the change rather than a deletion. Since the operator's 2026-08-12 request the
-# right pad's click is the LEFT MOUSE BUTTON while the keyboard is down; it has
-# its own section further down, and the left pad deliberately did NOT get a
-# binding alongside it.
+# With the OSK down, a left pad press arms short-click vs press-and-hold radial:
+# press emits nothing yet, and a quick release (< LEFT_PAD_HOLD_SECS) fires BTN_LEFT.
 mm = fresh()
-check("with the OSK down the left pad click emits nothing",
+check("with the OSK down the left pad press waits for release or hold deadline",
       mm.translate(e.EV_KEY, e.BTN_THUMB, 1, 0.0), [])
-check("...and its release emits nothing either -- it was never bound",
-      mm.translate(e.EV_KEY, e.BTN_THUMB, 0, 0.1), [])
+check("...and a quick release fires a left-click (BTN_LEFT press+release)",
+      mm.translate(e.EV_KEY, e.BTN_THUMB, 0, 0.1), [(e.BTN_LEFT, 1), (e.BTN_LEFT, 0)])
 
 # --- 🆕 AND THE CLICK BUZZES (operator, 2026-08-12) -------------------------
 #
@@ -3488,15 +3498,16 @@ mm.translate(e.EV_KEY, e.BTN_THUMB2, 1, 0.0)
 check("a duplicate press sends no second down",
       mm.translate(e.EV_KEY, e.BTN_THUMB2, 1, 0.1), [])
 
-# ⛔ SCOPE: THE RIGHT PAD ONLY. The operator asked for the pad that carries the
-# pointer. A binding invented for the left pad would be a control nothing
-# advertises -- §9a's rule applied to a button instead of a badge.
+# Left trackpad click (OSK closed): short press (< LEFT_PAD_HOLD_SECS) fires
+# a left-click (BTN_LEFT press+release) on release with a left-pad haptic tick;
+# press-and-hold (>= LEFT_PAD_HOLD_SECS) opens the radial menu instead.
 mm, rec = fresh(), Recorder()
 mm.haptics = rec
-check("the LEFT pad's click is still unbound with the keyboard down",
+check("the LEFT pad short click emits a left-click on release with keyboard down",
       (mm.translate(e.EV_KEY, e.BTN_THUMB, 1, 0.0),
-       mm.translate(e.EV_KEY, e.BTN_THUMB, 0, 0.1)), ([], []))
-check("...and buzzes nothing, because nothing happened", rec.buzzed, [])
+       mm.translate(e.EV_KEY, e.BTN_THUMB, 0, 0.1)),
+      ([], [(e.BTN_LEFT, 1), (e.BTN_LEFT, 0)]))
+check("...and buzzes the left pad once on that short click", rec.buzzed, ["left"])
 
 # --- the buzz: on the PRESS, once, on the right pad --------------------------
 mm, rec = fresh(), Recorder()
@@ -3854,13 +3865,14 @@ NAV_KEYS = {e.KEY_ENTER, e.KEY_ESC, e.KEY_SPACE, e.KEY_BACKSPACE, e.KEY_PAGEUP,
 
 check("the OSK layout core loaded (without it every character key is absent)",
       m.osk_layout is not None, True)
+RADIAL_KEYS = set(m.RADIAL_KEY_NAMES.values()) | set(m.RADIAL_MOUSE_BUTTONS.values())
 check(
-    "virtual keyboard advertises the navigation keys AND every OSK key",
+    "virtual keyboard advertises the navigation keys, radial keys, AND every OSK key",
     sorted(m.EMITTED_KEYS),
-    sorted(NAV_KEYS | set(m.osk_layout.OSK_KEYCODES)),
+    sorted(NAV_KEYS | RADIAL_KEYS | set(m.osk_layout.OSK_KEYCODES)),
 )
-check("it advertises nothing beyond those two sources",
-      sorted(set(m.EMITTED_KEYS) - NAV_KEYS - set(m.osk_layout.OSK_KEYCODES)), [])
+check("it advertises nothing beyond those sources",
+      sorted(set(m.EMITTED_KEYS) - NAV_KEYS - RADIAL_KEYS - set(m.osk_layout.OSK_KEYCODES)), [])
 check("the shift modifier is advertised -- capitals are silent without it",
       e.KEY_LEFTSHIFT in m.EMITTED_KEYS, True)
 # Spot-check a character key by hand, so this cannot pass by both sides being

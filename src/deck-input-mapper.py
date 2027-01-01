@@ -104,6 +104,7 @@ import argparse
 import errno
 import importlib.util
 import json
+import math
 import os
 import pathlib
 import selectors
@@ -1173,6 +1174,195 @@ POINTER_CLICK_BUTTON = PAD_CLICK_BUTTONS[POINTER_CLICK_HALF]
 # of that is visible in a test that only asserts "a click happened".
 POINTER_CLICK_KEY = e.BTN_LEFT
 
+# --- left trackpad: 2D scroll + short left-click + hold radial menu ----------
+#
+# In Desktop Mode (OSK closed):
+#   * Slide on the left trackpad (ABS_HAT0X/Y) -> 2D scroll (REL_WHEEL /
+#     REL_HWHEEL) with left-pad haptic ticks.
+#   * Short click on the left trackpad (BTN_THUMB released in < LEFT_PAD_HOLD_SECS)
+#     -> left mouse click (BTN_LEFT press+release) with haptic tick.
+#   * Press-and-hold on the left trackpad (BTN_THUMB held >= LEFT_PAD_HOLD_SECS)
+#     -> opens the 8-wedge radial overlay (`markydeck-radial`); slide thumb to
+#     highlight a wedge (center = Cancel), release BTN_THUMB to fire.
+SCROLL_AXES: dict[int, str] = {e.ABS_HAT0X: "x", e.ABS_HAT0Y: "y"}
+SCROLL_TOUCH_GAP = POINTER_TOUCH_GAP
+SCROLL_JUMP_RAW = POINTER_JUMP_RAW
+SCROLL_DIVISOR_Y = 3000
+SCROLL_DIVISOR_X = 4500
+
+LEFT_PAD_CLICK_HALF = "left"
+LEFT_PAD_CLICK_BUTTON = PAD_CLICK_BUTTONS[LEFT_PAD_CLICK_HALF]
+LEFT_PAD_CLICK_KEY = e.BTN_LEFT
+LEFT_PAD_HOLD_SECS = 0.30
+
+RADIAL_DEADZONE = 0.28
+RADIAL_PAD_HALF_RANGE = 32767.0
+RADIAL_DEFAULT_ITEMS: list[dict[str, str]] = [
+    {"label": "Copy", "action": "clipboard-copy"},
+    {"label": "Clear", "action": "clear-textbox"},
+    {"label": "Forward", "action": "key:alt+right"},
+    {"label": "Mid Click", "action": "mouse:middle"},
+    {"label": "Paste", "action": "clipboard-paste"},
+    {"label": "OSK", "action": "toggle-osk"},
+    {"label": "Back", "action": "key:alt+left"},
+    {"label": "Undo", "action": "key:ctrl+z"},
+]
+
+RADIAL_KEY_NAMES: dict[str, int] = {
+    "ctrl": e.KEY_LEFTCTRL,
+    "shift": e.KEY_LEFTSHIFT,
+    "alt": e.KEY_LEFTALT,
+    "left": e.KEY_LEFT,
+    "right": e.KEY_RIGHT,
+    "up": e.KEY_UP,
+    "down": e.KEY_DOWN,
+    "enter": e.KEY_ENTER,
+    "esc": e.KEY_ESC,
+    "tab": e.KEY_TAB,
+    "space": e.KEY_SPACE,
+    "backspace": e.KEY_BACKSPACE,
+    "delete": e.KEY_DELETE,
+    "home": e.KEY_HOME,
+    "end": e.KEY_END,
+    "pageup": e.KEY_PAGEUP,
+    "pagedown": e.KEY_PAGEDOWN,
+    "equal": e.KEY_EQUAL,
+    "plus": e.KEY_EQUAL,
+    "minus": e.KEY_MINUS,
+    **{chr(ord("a") + i): getattr(e, f"KEY_{chr(ord('A') + i)}") for i in range(26)},
+    **{str(i): getattr(e, f"KEY_{i}") for i in range(10)},
+}
+
+RADIAL_MOUSE_BUTTONS: dict[str, int] = {
+    "left": e.BTN_LEFT,
+    "right": e.BTN_RIGHT,
+    "middle": e.BTN_MIDDLE,
+}
+
+
+def radial_wedge_at(nx: float, ny: float, count: int = 8,
+                    deadzone: float = RADIAL_DEADZONE) -> int:
+    """Map normalized pad position (x right, y up, [-1..+1]) to wedge index or -1."""
+    if count <= 0:
+        return -1
+    if math.hypot(nx, ny) < deadzone:
+        return -1
+    deg = (math.degrees(math.atan2(nx, ny)) + 360.0) % 360.0
+    step = 360.0 / count
+    return int((deg + step / 2.0) // step) % count
+
+
+def parse_radial_key_combo(spec: str) -> list[int] | None:
+    """Parse 'ctrl+shift+z' into evdev keycodes, or None if invalid."""
+    tokens = [t.strip().lower() for t in spec.split("+") if t.strip()]
+    if not tokens:
+        return None
+    codes: list[int] = []
+    for tok in tokens:
+        code = RADIAL_KEY_NAMES.get(tok)
+        if code is None:
+            return None
+        codes.append(code)
+    return codes
+
+
+def parse_radial_key_sequence(spec: str) -> list[list[int]] | None:
+    """Parse 'ctrl+a,backspace' into a sequence of evdev keycode combos."""
+    steps = [s.strip() for s in spec.split(",") if s.strip()]
+    if not steps:
+        return None
+    seq: list[list[int]] = []
+    for step in steps:
+        codes = parse_radial_key_combo(step)
+        if not codes:
+            return None
+        seq.append(codes)
+    return seq
+
+
+def active_window_is_terminal(timeout: float = 0.15, env=None) -> bool:
+    """True when Hyprland's focused window carries Omarchy's 'terminal' tag."""
+    environ = session_environ() if env is None else env
+    try:
+        res = subprocess.run(
+            ["hyprctl", "-j", "activewindow"],
+            capture_output=True, text=True, timeout=timeout, env=environ,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if res.returncode != 0:
+        return False
+    try:
+        win = json.loads(res.stdout)
+    except (TypeError, ValueError):
+        return False
+    tags = win.get("tags") if isinstance(win, dict) else None
+    if not isinstance(tags, list):
+        return False
+    return any(isinstance(t, str) and t.rstrip("*") == "terminal" for t in tags)
+
+
+def clear_textbox_sequence(is_terminal: bool) -> list[list[int]]:
+    """Key combos that empty the focused text input (terminal vs GUI)."""
+    if is_terminal:
+        return [[e.KEY_LEFTCTRL, e.KEY_E], [e.KEY_LEFTCTRL, e.KEY_U]]
+    return [[e.KEY_LEFTCTRL, e.KEY_A], [e.KEY_BACKSPACE]]
+
+
+def load_radial_items(path: pathlib.Path | None = None) -> list[dict[str, str]]:
+    """Load radial wedge items from ~/.config/markydeck/radial.json or defaults."""
+    if path is None:
+        override = os.environ.get("MARKYDECK_RADIAL_CONFIG")
+        if override:
+            path = pathlib.Path(override)
+        else:
+            xdg = os.environ.get("XDG_CONFIG_HOME")
+            base = pathlib.Path(xdg) if xdg else pathlib.Path.home() / ".config"
+            path = base / "markydeck" / "radial.json"
+    if not path.is_file():
+        return [dict(item) for item in RADIAL_DEFAULT_ITEMS]
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        entries = raw.get("items") if isinstance(raw, dict) else raw
+        if not isinstance(entries, list) or not (2 <= len(entries) <= 12):
+            raise ValueError("expected 2..12 radial items")
+        items: list[dict[str, str]] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise ValueError("item must be object")
+            label = str(entry.get("label", "")).strip()
+            action = str(entry.get("action", "")).strip()
+            if not label or not action:
+                raise ValueError("item missing label or action")
+            items.append({"label": label, "action": action})
+        return items
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"deck-input-mapper: invalid radial config {path} ({exc}); using defaults",
+              file=sys.stderr, flush=True)
+        return [dict(item) for item in RADIAL_DEFAULT_ITEMS]
+
+
+def _resolve_radial_bin() -> str | None:
+    found = _resolve_markydeck_bin("markydeck-radial")
+    if found:
+        return found
+    repo_cand = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "markydeck", "markydeck-radial")
+    if os.path.isfile(repo_cand) and os.access(repo_cand, os.X_OK):
+        return repo_cand
+    return None
+
+
+def spawn_radial_overlay(script: str) -> subprocess.Popen:
+    """Spawn `markydeck-radial` with the live session environment (§5.28)."""
+    return subprocess.Popen(
+        [sys.executable, script],
+        stdin=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+        env=session_environ(),
+    )
+
 # ⚠️ The uinput device declares exactly this set, and emits NOTHING else -- the
 # kernel drops an undeclared code without an error. Every character key the OSK
 # can type therefore has to be in here before a renderer ever draws it, which is
@@ -1190,12 +1380,14 @@ EMITTED_KEYS = sorted(
     # the same reason. BTN_LEFT is already here via TRIGGER_BUTTON_MAP today, so
     # this line changes nothing -- until someone rebinds R2, at which point the
     # pad click would go dead on the Deck with no error on any side.
-    | {POINTER_CLICK_KEY}
+    | {POINTER_CLICK_KEY, LEFT_PAD_CLICK_KEY}
+    | set(RADIAL_KEY_NAMES.values())
+    | set(RADIAL_MOUSE_BUTTONS.values())
     | set(OSK_SHORTCUTS.values())
     | set(OSK_IDLE_TRIGGER_KEYS.values())
     | (set(osk_layout.OSK_KEYCODES) if osk_layout else set())
 )
-EMITTED_RELS = [e.REL_X, e.REL_Y]
+EMITTED_RELS = [e.REL_X, e.REL_Y, e.REL_WHEEL, e.REL_HWHEEL]
 
 # Which half each trigger clicks, when the OSK is up. Empty without the layout
 # core, which is what makes a missing core cost the keyboard and nothing else.
@@ -1270,6 +1462,17 @@ class Mapper:
     # arrived, so a lift-and-retouch re-baselines instead of hurling the cursor.
     pointer_last: dict[int, int] = field(default_factory=dict)
     pointer_last_seen: float = 0.0
+
+    # Left-trackpad 2D scroll + click/hold radial menu state (OSK closed).
+    scroll_last: dict[int, int] = field(default_factory=dict)
+    scroll_last_raw: dict[int, int] = field(default_factory=dict)
+    scroll_last_seen: float = 0.0
+    left_pad_down: bool = False
+    left_pad_hold_deadline: float | None = None
+    radial_active: bool = False
+    radial_index: int = -1
+    radial_pos: tuple[float, float] = (0.0, 0.0)
+    radial_count: int = len(RADIAL_DEFAULT_ITEMS)
 
     # On-screen keyboard (T8). `osk_active` gates the whole routing change, and
     # it is set ONLY by the tty backend -- with squeekboard the pads must keep
@@ -1683,6 +1886,112 @@ class Mapper:
             return False
         self.pointer_last.clear()
         return True
+
+    def scroll_delta(self, code: int, value: int, now: float) -> tuple[int, int]:
+        """Left trackpad -> 2D scroll wheel deltas (dhwheel, dwheel).
+
+        Mirrors pointer_delta's re-baselining and jump-clamp discipline so
+        touch lifts and re-touches never fire jump scrolls.
+        """
+        if code not in SCROLL_AXES:
+            return (0, 0)
+        self.note_pad_sample(code, value)
+        if self.left_pad_down or self.radial_active:
+            self.scroll_last.clear()
+            self.scroll_last_raw.clear()
+            return (0, 0)
+        stale = (now - self.scroll_last_seen) > SCROLL_TOUCH_GAP
+        self.scroll_last_seen = now
+        if stale:
+            self.scroll_last.clear()
+            self.scroll_last_raw.clear()
+        prev_raw = self.scroll_last_raw.get(code)
+        self.scroll_last_raw[code] = value
+        if prev_raw is not None and abs(value - prev_raw) > SCROLL_JUMP_RAW:
+            self.scroll_last[code] = value
+            return (0, 0)
+        previous = self.scroll_last.get(code)
+        if previous is None:
+            self.scroll_last[code] = value
+            return (0, 0)
+        axis = SCROLL_AXES[code]
+        divisor = SCROLL_DIVISOR_X if axis == "x" else SCROLL_DIVISOR_Y
+        raw = value - previous
+        delta = int(raw / divisor)
+        if delta == 0:
+            return (0, 0)
+        self.scroll_last[code] = previous + delta * divisor
+        # Pad X grows rightward (REL_HWHEEL + = right); pad Y grows upward
+        # (REL_WHEEL + = scroll up, matching scrollbar / mouse wheel direction).
+        return (delta, 0) if axis == "x" else (0, delta)
+
+    def scroll_lifted(self) -> bool:
+        """Report boundary: is the left pad RELEASED? True drops pending scroll."""
+        if self.pad_touched("left"):
+            return False
+        self.scroll_last.clear()
+        self.scroll_last_raw.clear()
+        return True
+
+    def _update_radial_from_pad(self, buzz_on_change: bool = True) -> bool:
+        """Recompute radial cursor and active wedge from pad_last['left']."""
+        if not self.pad_touched("left"):
+            nx, ny = 0.0, 0.0
+        else:
+            rx, ry = self.pad_last["left"]
+            nx = max(-1.0, min(1.0, rx / RADIAL_PAD_HALF_RANGE))
+            ny = max(-1.0, min(1.0, ry / RADIAL_PAD_HALF_RANGE))
+        new_idx = radial_wedge_at(nx, ny, count=self.radial_count,
+                                  deadzone=RADIAL_DEADZONE)
+        changed = (
+            new_idx != self.radial_index
+            or abs(nx - self.radial_pos[0]) > 1e-3
+            or abs(ny - self.radial_pos[1]) > 1e-3
+        )
+        if new_idx != self.radial_index:
+            self.radial_index = new_idx
+            if buzz_on_change:
+                self.buzz(LEFT_PAD_CLICK_HALF)
+        self.radial_pos = (nx, ny)
+        return changed
+
+    def radial_motion(self, code: int, value: int) -> bool:
+        """Left trackpad movement while the radial menu is held open."""
+        if code not in SCROLL_AXES:
+            return False
+        self.note_pad_sample(code, value)
+        if not self.radial_active:
+            return False
+        return self._update_radial_from_pad(buzz_on_change=True)
+
+    def due_radial(self, now: float) -> bool:
+        """Open the radial menu once BTN_THUMB has been held past LEFT_PAD_HOLD_SECS."""
+        if (not self.left_pad_down or self.radial_active
+                or self.left_pad_hold_deadline is None):
+            return False
+        if now < self.left_pad_hold_deadline:
+            return False
+        self.left_pad_hold_deadline = None
+        if self.osk_active:
+            return False
+        self.radial_active = True
+        self.radial_index = -1
+        self._update_radial_from_pad(buzz_on_change=False)
+        self.buzz(LEFT_PAD_CLICK_HALF)
+        self.pending_actions.append("radial-show")
+        return True
+
+    def stop_radial(self) -> bool:
+        """Abort any pending left-pad hold or active radial menu (ENODEV / OSK)."""
+        was_active = self.radial_active
+        self.left_pad_down = False
+        self.left_pad_hold_deadline = None
+        self.radial_active = False
+        self.radial_index = -1
+        self.radial_pos = (0.0, 0.0)
+        self.scroll_last.clear()
+        self.scroll_last_raw.clear()
+        return was_active
 
     def _dpad_direction(self, hat_axis: int) -> int:
         """Resolve one axis from the held d-pad buttons. Opposing edges held
@@ -2246,6 +2555,27 @@ class Mapper:
             if code == POINTER_CLICK_BUTTON and value == 0 and self.pad_click_down:
                 self.pad_click_down = False
                 return [(POINTER_CLICK_KEY, 0)]
+            # Left pad click/hold release guard: always resolves even if state
+            # changed underneath. Short release (< LEFT_PAD_HOLD_SECS) fires a
+            # left-click; release after radial opened hides it and fires the
+            # highlighted wedge (or cancels if in center deadzone).
+            if code == LEFT_PAD_CLICK_BUTTON and value == 0 and self.left_pad_down:
+                self.left_pad_down = False
+                self.left_pad_hold_deadline = None
+                self.scroll_last.clear()
+                self.scroll_last_raw.clear()
+                if self.radial_active:
+                    chosen = self.radial_index
+                    self.radial_active = False
+                    self.radial_index = -1
+                    self.radial_pos = (0.0, 0.0)
+                    self.pending_actions.append("radial-hide")
+                    if chosen >= 0:
+                        self.buzz(LEFT_PAD_CLICK_HALF)
+                        self.pending_actions.append(f"radial-fire:{chosen}")
+                    return []
+                self.buzz(LEFT_PAD_CLICK_HALF)
+                return [(LEFT_PAD_CLICK_KEY, 1), (LEFT_PAD_CLICK_KEY, 0)]
             # STEAM+X toggles the on-screen keyboard. Checked before every
             # other key path so the X in the chord does not also type Backspace.
             #
@@ -2310,6 +2640,10 @@ class Mapper:
             if code in CHORD_PRESSES and self.mode_held:
                 if value == 1:
                     self.pending_actions.append(CHORD_PRESSES[code])
+                return []
+            if code == e.BTN_THUMBL and self.mode_held:
+                if value == 1:
+                    self.pending_actions.append("toggle-passthrough")
                 return []
             # QAM opens Omarchy's own menu. INERT while QAM_BUTTON is unset,
             # which is its shipped state -- see the constant. No chord to
@@ -2421,6 +2755,17 @@ class Mapper:
                 # the one thing the user asked for.
                 self.buzz(POINTER_CLICK_HALF)
                 return [(POINTER_CLICK_KEY, 1)]
+            # Left trackpad press (OSK closed): arm short-click vs press-and-hold
+            # radial menu. Resolved on release (< LEFT_PAD_HOLD_SECS -> left click)
+            # or when due_radial(now) fires at LEFT_PAD_HOLD_SECS.
+            if code == LEFT_PAD_CLICK_BUTTON:
+                if value != 1 or self.left_pad_down:
+                    return []
+                self.left_pad_down = True
+                self.left_pad_hold_deadline = now + LEFT_PAD_HOLD_SECS
+                self.scroll_last.clear()
+                self.scroll_last_raw.clear()
+                return []
             if code in TRIGGER_BUTTON_MAP:
                 if value in (0, 1):
                     return [(TRIGGER_BUTTON_MAP[code], value)]
@@ -2480,6 +2825,8 @@ class Mapper:
         # on a Deck sitting untouched but for that one thumb, not at all.
         if self.brightness_dir:
             deadlines.append(self.brightness_next)
+        if self.left_pad_hold_deadline is not None:
+            deadlines.append(self.left_pad_hold_deadline)
         return min(deadlines) if deadlines else None
 
 
@@ -3300,6 +3647,9 @@ def run_launch_action(action: str, dry_run: bool = False) -> bool:
         print(f"deck-input-mapper: unknown launch action {action!r}; nothing started",
               file=sys.stderr, flush=True)
         return False
+    csbox_bin = os.environ.get("DECK_MAPPER_CSBOX", "").strip()
+    if csbox_bin and action in ("launch-terminal", "launch-browser"):
+        argv = [csbox_bin, "active-run", "term" if action == "launch-terminal" else "browser"]
     printable = " ".join(argv)
     if dry_run:
         print(f"{action} -> {printable}", file=sys.stderr, flush=True)
@@ -3452,31 +3802,29 @@ def active_workspace_from_json(active_json: str) -> int | None:
 
 
 def next_workspace_id(current: int, ids: list[int], direction: int) -> int | None:
-    """The workspace one step from `current`, or None at the fixed ends.
+    """The workspace one step from `current`, wrapping at both ends of the ring.
 
-    The ring is the FIVE numbered workspaces 1..5 -- the set the top bar
-    shows and SUPER+1..5 reaches. The step is positional N±1 inside that
-    fixed ring, from the number alone: windows change nothing, the existing
-    set changes nothing, an empty desktop behaves exactly like a full one.
-    Left from 1 and right from 5 stop dead (None -- no workspace 0, no
-    workspace 6), like SUPER+TAB at the ends.
-
-    NO CREATING, by operator decision 2026-09-17: focusing an empty number
-    makes the compositor conjure a highlighted-but-empty workspace
-    (Deck-verified ghost 6), so the target never leaves 1..5 and no flick
-    can manufacture a workspace. A `current` outside 1..5 (a leftover ghost,
-    a scratchpad id) folds positionally first, so recovery lands back inside
-    instead of dispatching outside the bar.
+    Always includes the 5 base numbered workspaces 1..5 PLUS any currently
+    existing numbered workspaces in 6..10 (e.g., per-client sandbox workspaces).
+    Never invents empty ghost workspaces beyond 5: right from the highest
+    workspace in the ring wraps back to 1, and left from 1 wraps to the highest.
 
     An EMPTY list is a transient read, not a desktop: vacated workspaces
     vanish from the list, so [] can arrive while the user sits on a good
     workspace. Step from `current` anyway -- never swallow a flick on a
     read artefact.
     """
+    extras = [
+        i for i in ids
+        if isinstance(i, int) and not isinstance(i, bool) and WORKSPACE_COUNT < i <= 10
+    ]
+    ring = sorted(set(range(1, WORKSPACE_COUNT + 1)) | set(extras))
+    if current in ring:
+        idx = ring.index(current)
+        target = ring[(idx + direction) % len(ring)]
+        return None if target == current else target
     folded = ((current - 1) % WORKSPACE_COUNT) + 1
-    target = folded + direction
-    if target < 1 or target > WORKSPACE_COUNT:
-        return None
+    target = ((folded - 1 + direction) % WORKSPACE_COUNT) + 1
     return None if target == current else target
 
 
@@ -4236,7 +4584,7 @@ def rows_for_console(keyboard: list, needed: int, cols: int) -> tuple[list, bool
 # a real, physically attached Xbox controller would also match -- which is the
 # right call anyway, since this mapper exists to drive an installer from the
 # Deck's built-in controls, not to remap arbitrary gamepads.
-STEAM_VIRTUAL_PAD_MARKERS = ("x-box", "xbox")
+STEAM_VIRTUAL_PAD_MARKERS = ("x-box", "xbox", "markydeck virtual gamepad")
 
 
 def is_steam_virtual_pad(dev: InputDevice) -> bool:
@@ -4685,6 +5033,10 @@ def main() -> None:
                     help="the program whose stdout carries `focus 0`/`focus 1` "
                          "(default: deck_osk_focus.py beside the other OSK "
                          "modules)")
+    ap.add_argument("--passthrough-classes", metavar="CSV", default=None,
+                    help="comma-separated Hyprland window classes that receive raw "
+                         "gamepad passthrough via MarkyDeck Virtual Gamepad "
+                         "(default: beni-deck,open-syndicate,gamescope)")
     args = ap.parse_args()
 
     # ⚠️ REFUSED, NOT RECONCILED. "Start with the keyboard shown" and "there is
@@ -4777,6 +5129,22 @@ def main() -> None:
             name="deck-input-mapper virtual keyboard",
         )
 
+    passthrough_mod = _load_module("deck_passthrough")
+    gp_ui = None
+    gp_passthrough = None
+    win_watcher = None
+    if passthrough_mod is not None:
+        pt_classes = passthrough_mod.load_passthrough_classes(cli_classes=args.passthrough_classes)
+        if not args.dry_run:
+            try:
+                gp_ui = passthrough_mod.open_virtual_gamepad()
+            except OSError as exc:
+                print(f"deck-input-mapper: could not create virtual gamepad ({exc}); passthrough disabled",
+                      file=sys.stderr, flush=True)
+                gp_ui = None
+        gp_passthrough = passthrough_mod.GamepadPassthrough(classes=pt_classes, target_ui=gp_ui)
+        win_watcher = passthrough_mod.ActiveWindowWatcher(env_provider=session_environ)
+
     def emit(key: int, value: int) -> None:
         if args.verbose or ui is None:
             name = e.KEY.get(key) or e.BTN.get(key) or key
@@ -4799,9 +5167,20 @@ def main() -> None:
             ui.write(e.EV_REL, e.REL_Y, dy)
         ui.syn()
 
+    def emit_scroll(dhwheel: int, dwheel: int) -> None:
+        if args.verbose or ui is None:
+            print(f"emit WHEEL {dhwheel:+d},{dwheel:+d}", file=sys.stderr, flush=True)
+        if ui is None:
+            return
+        if dwheel:
+            ui.write(e.EV_REL, e.REL_WHEEL, dwheel)
+        if dhwheel:
+            ui.write(e.EV_REL, e.REL_HWHEEL, dhwheel)
+        ui.syn()
+
     def flush_motion() -> None:
-        """Emit one report's worth of accumulated pointer motion -- unless that
-        report was the LIFT, in which case it is dropped.
+        """Emit one report's worth of accumulated pointer and scroll motion --
+        unless that report was the LIFT, in which case it is dropped.
 
         🔴 THE ONLY DRAIN, and that is the point. There are two places a report
         can end (SYN_REPORT, and the end of a batch from a device that sends
@@ -4810,12 +5189,18 @@ def main() -> None:
         the measurement; this is where it has to be asked, because the buffer it
         needs to discard lives here.
         """
-        nonlocal pending_dx, pending_dy
+        nonlocal pending_dx, pending_dy, pending_hwheel, pending_wheel
         if mapper.pointer_lifted():
             pending_dx = pending_dy = 0
         if pending_dx or pending_dy:
             emit_motion(pending_dx, pending_dy)
         pending_dx = pending_dy = 0
+        if mapper.scroll_lifted():
+            pending_hwheel = pending_wheel = 0
+        if pending_hwheel or pending_wheel:
+            mapper.buzz(LEFT_PAD_CLICK_HALF)
+            emit_scroll(pending_hwheel, pending_wheel)
+        pending_hwheel = pending_wheel = 0
 
     osk_visible = False
 
@@ -5263,6 +5648,8 @@ def main() -> None:
 
     def set_osk_visible(visible: bool) -> None:
         nonlocal osk_visible
+        if visible and mapper.stop_radial():
+            radial_stop()
         osk_visible = visible
         if args.verbose or ui is None:
             print(f"osk -> {'show' if visible else 'hide'} ({osk_backend})",
@@ -5364,14 +5751,140 @@ def main() -> None:
                                   visible=osk_visible, usable=osk_usable())):
             print(line, file=sys.stderr, flush=True)
 
+    # --- left-trackpad radial menu overlay -----------------------------------
+    radial_proc = None
+    radial_items: list[dict[str, str]] = load_radial_items()
+    mapper.radial_count = len(radial_items)
+
+    def radial_stop() -> None:
+        nonlocal radial_proc
+        if radial_proc is None:
+            return
+        try:
+            if radial_proc.stdin is not None:
+                radial_proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            radial_proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            radial_proc.kill()
+        radial_proc = None
+
+    def radial_send() -> None:
+        nonlocal radial_proc
+        if radial_proc is None or radial_proc.stdin is None:
+            return
+        if radial_proc.poll() is not None:
+            radial_proc = None
+            return
+        nx, ny = mapper.radial_pos
+        try:
+            radial_proc.stdin.write(f"active={mapper.radial_index} x={nx:.4f} y={ny:.4f}\n")
+            radial_proc.stdin.flush()
+        except (BrokenPipeError, OSError):
+            radial_stop()
+
+    def radial_start() -> None:
+        nonlocal radial_proc, radial_items
+        radial_stop()
+        radial_items = load_radial_items()
+        mapper.radial_count = len(radial_items)
+        mapper._update_radial_from_pad(buzz_on_change=False)
+        if ui is None or not session_environ().get("WAYLAND_DISPLAY"):
+            return
+        script = _resolve_radial_bin()
+        if script is None:
+            print("deck-input-mapper: markydeck-radial not found; radial overlay disabled",
+                  file=sys.stderr, flush=True)
+            return
+        try:
+            radial_proc = spawn_radial_overlay(script)
+        except OSError as exc:
+            print(f"deck-input-mapper: could not spawn markydeck-radial ({exc})",
+                  file=sys.stderr, flush=True)
+            radial_proc = None
+            return
+        radial_send()
+
+    def emit_key_sequence(seq: list[list[int]]) -> None:
+        for i, codes in enumerate(seq):
+            if i > 0 and ui is not None:
+                time.sleep(0.02)
+            for k in codes:
+                emit(k, 1)
+            for k in reversed(codes):
+                emit(k, 0)
+
+    def run_radial_action(action_spec: str) -> None:
+        if action_spec == "clear-textbox":
+            is_term = False if ui is None else active_window_is_terminal()
+            emit_key_sequence(clear_textbox_sequence(is_term))
+            return
+        if action_spec.startswith("key:"):
+            seq = parse_radial_key_sequence(action_spec[4:])
+            if not seq:
+                print(f"deck-input-mapper: invalid radial key combo {action_spec!r}",
+                      file=sys.stderr, flush=True)
+                return
+            emit_key_sequence(seq)
+            return
+        if action_spec.startswith("mouse:"):
+            btn = RADIAL_MOUSE_BUTTONS.get(action_spec[6:].strip().lower())
+            if btn is None:
+                print(f"deck-input-mapper: invalid radial mouse button {action_spec!r}",
+                      file=sys.stderr, flush=True)
+                return
+            emit(btn, 1)
+            emit(btn, 0)
+            return
+        if action_spec.startswith("exec:"):
+            cmd = action_spec[5:].strip()
+            if not cmd:
+                return
+            if ui is None:
+                print(f"radial exec -> {cmd}", file=sys.stderr, flush=True)
+                return
+            spawn_detached(["bash", "-lc", cmd], f"radial exec ({cmd})")
+            return
+        # Delegate built-in mapper action names through run_pending.
+        run_pending([action_spec])
+
     def run_pending(actions: list[str]) -> None:
         """Perform queued side effects. Never blocks the input loop: a DBus
         call, or a menu that takes a moment to draw, must not freeze the
         pointer."""
         while actions:
             action = actions.pop(0)
+            if action == "radial-show":
+                radial_start()
+                continue
+            if action == "radial-hide":
+                radial_stop()
+                continue
+            if action.startswith("radial-fire:"):
+                try:
+                    idx = int(action.split(":", 1)[1])
+                except ValueError:
+                    continue
+                if 0 <= idx < len(radial_items):
+                    run_radial_action(radial_items[idx]["action"])
+                continue
             if action == "toggle-osk":
                 set_osk_visible(not osk_visible)
+                continue
+            if action == "toggle-passthrough":
+                if gp_passthrough is not None:
+                    was_active = gp_passthrough.active
+                    now_active = gp_passthrough.toggle_manual()
+                    if now_active and not was_active:
+                        for k, v in mapper.release_held_keys(time.monotonic()):
+                            emit(k, v)
+                    elif was_active and not now_active:
+                        gp_passthrough.neutralize()
+                    mapper.buzz(LEFT_PAD_CLICK_HALF)
+                    print(f"deck-input-mapper: gamepad passthrough -> {now_active} (manual toggle, class={gp_passthrough.window_class!r})",
+                          file=sys.stderr, flush=True)
                 continue
             if action in MENU_ACTIONS:
                 if args.verbose and ui is not None:
@@ -5527,11 +6040,48 @@ def main() -> None:
             env_deadline = SESSION_ENV.next_deadline()
             if env_deadline is not None:
                 deadline = env_deadline if deadline is None else min(deadline, env_deadline)
+            if win_watcher is not None and gp_passthrough is not None:
+                now_pre = time.monotonic()
+                if win_watcher.ensure_connected(now_pre):
+                    wfd = win_watcher.fileno()
+                    if wfd is not None:
+                        sel.register(wfd, selectors.EVENT_READ)
+                    prev_pt = gp_passthrough.active
+                    if gp_passthrough.set_window_class(win_watcher.active_class):
+                        if gp_passthrough.active and not prev_pt:
+                            for k, v in mapper.release_held_keys(now_pre):
+                                emit(k, v)
+                        elif prev_pt and not gp_passthrough.active:
+                            gp_passthrough.neutralize()
+                        print(f"deck-input-mapper: gamepad passthrough -> {gp_passthrough.active} (class={win_watcher.active_class!r})",
+                              file=sys.stderr, flush=True)
+                win_deadline = win_watcher.next_deadline()
+                if win_deadline is not None:
+                    deadline = win_deadline if deadline is None else min(deadline, win_deadline)
             timeout = max(0.0, deadline - time.monotonic()) if deadline is not None else None
             ready = sel.select(timeout)
             now = time.monotonic()
             SESSION_ENV.refresh(now)
             ready_fds = {key.fd for key, _ in ready}
+            if win_watcher is not None and gp_passthrough is not None:
+                wfd = win_watcher.fileno()
+                if wfd is not None and wfd in ready_fds:
+                    cls_changed, disconnected = win_watcher.handle_readable(now)
+                    if disconnected:
+                        try:
+                            sel.unregister(wfd)
+                        except (KeyError, ValueError):
+                            pass
+                    if cls_changed:
+                        prev_pt = gp_passthrough.active
+                        if gp_passthrough.set_window_class(win_watcher.active_class):
+                            if gp_passthrough.active and not prev_pt:
+                                for k, v in mapper.release_held_keys(now):
+                                    emit(k, v)
+                            elif prev_pt and not gp_passthrough.active:
+                                gp_passthrough.neutralize()
+                            print(f"deck-input-mapper: gamepad passthrough -> {gp_passthrough.active} (class={win_watcher.active_class!r})",
+                                  file=sys.stderr, flush=True)
             # ⚠️ DISPATCH BY FD, never "something was ready so read the pad".
             # evdev opens the device non-blocking, so a read on a quiet pad
             # raises BlockingIOError -- which, once a second fd is in this
@@ -5562,6 +6112,8 @@ def main() -> None:
                 # which is felt as jerkiness even though the input stream is a
                 # steady 250Hz. Measured on hardware.
                 pending_dx = pending_dy = 0
+                pending_hwheel = pending_wheel = 0
+                radial_dirty = False
                 try:
                     events = list(pad.read())
                 except OSError as exc:
@@ -5607,6 +6159,8 @@ def main() -> None:
                     # replacement, swallowing the user's first flick after the
                     # recovery. See `stop_workspace`.
                     mapper.stop_workspace()
+                    if mapper.stop_radial():
+                        radial_stop()
                     # 🔴 AND EVERY HELD DIRECTION AND CHORD KEY, for the same
                     # reason and with the session-long ending: a release lost in
                     # the re-enumeration gap leaves an arrow key auto-repeating
@@ -5690,7 +6244,19 @@ def main() -> None:
                 for event in events:
                     if event.type == e.EV_SYN and event.code == e.SYN_REPORT:
                         flush_motion()
+                        if gp_passthrough is not None:
+                            gp_passthrough.sync()
                         continue
+                    if gp_passthrough is not None and gp_passthrough.active:
+                        if event.type == e.EV_KEY and event.code == OSK_CHORD_HOLD and event.value == 1:
+                            gp_passthrough.neutralize()
+                        if gp_passthrough.should_forward(
+                            event.type, event.code,
+                            mode_held=mapper.mode_held,
+                            osk_active=mapper.osk_active,
+                        ):
+                            gp_passthrough.forward(event.type, event.code, event.value)
+                            continue
                     # ⚠️ `not mapper.osk_active`. With the keyboard up the right
                     # pad is a CURSOR, not the pointer; without this it would be
                     # both at once, and the system pointer would wander across
@@ -5703,12 +6269,28 @@ def main() -> None:
                         pending_dx += dx
                         pending_dy += dy
                         continue
+                    if (event.type == e.EV_ABS and event.code in SCROLL_AXES
+                            and not mapper.osk_active):
+                        if mapper.radial_active:
+                            if mapper.radial_motion(event.code, event.value):
+                                radial_dirty = True
+                        elif mapper.left_pad_down:
+                            mapper.note_pad_sample(event.code, event.value)
+                        else:
+                            dhw, dw = mapper.scroll_delta(event.code, event.value, now)
+                            pending_hwheel += dhw
+                            pending_wheel += dw
+                        continue
                     for key, value in mapper.translate(event.type, event.code, event.value, now):
                         emit(key, value)
                     run_pending(mapper.pending_actions)
                 # A device that never sends SYN_REPORT must still move -- and
                 # must still not move on a lift, hence the same drain.
                 flush_motion()
+                if gp_passthrough is not None:
+                    gp_passthrough.sync()
+                if mapper.radial_active and radial_dirty:
+                    radial_send()
                 # Redraw once per batch, not per event: the pads run at 250 Hz
                 # and a redraw per sample would spend the whole loop writing
                 # escape sequences.
@@ -5732,6 +6314,7 @@ def main() -> None:
             # user happened to touch something -- the ramp would advance in
             # lurches whenever an unrelated event woke the loop.
             mapper.due_brightness(now)
+            mapper.due_radial(now)
             run_pending(mapper.pending_actions)
             # ⚠️ OUTSIDE the `pad.fd in ready_fds` branch, like due_repeats
             # above -- this must run on every pass, including the ones woken
@@ -5787,6 +6370,14 @@ def main() -> None:
             osk_stream.close()
         if osk_layer_proc is not None:
             osk_layer_stop()
+        if mapper.stop_radial() or radial_proc is not None:
+            radial_stop()
+        if win_watcher is not None:
+            win_watcher.close()
+        if gp_passthrough is not None:
+            gp_passthrough.neutralize()
+        if gp_ui is not None:
+            gp_ui.close()
         if ui is not None:
             ui.close()
 

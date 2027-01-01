@@ -1,0 +1,433 @@
+#!/usr/bin/env python3
+"""markydeck-radial -- Desktop Mode's left-trackpad radial menu overlay.
+
+Drawn with GTK4 + gtk4-layer-shell + Cairo in a separate process fed state
+lines on stdin by `deck-input-mapper.py`, matching `deck_osk_wayland.py`:
+
+    markydeck-radial            # read state lines on stdin from the mapper
+    markydeck-radial --demo     # draw a fixed pose and stay up, for eyes
+
+NEVER takes keyboard focus (`KeyboardMode.NONE`) and uses an EMPTY input
+region, so key combos and clicks emitted when a wedge fires always land in
+the currently focused application underneath.
+
+Wire protocol (one line per update on stdin):
+    active=<int> x=<float> y=<float>
+  where:
+    active  0..(N-1) highlighted wedge, or -1 for Center (Cancel)
+    x, y    normalized thumb position in [-1.0, +1.0] (x right, y up)
+  EOF on stdin closes the overlay cleanly.
+
+Custom configuration:
+  Optional JSON file at `~/.config/markydeck/radial.json`:
+    {
+      "items": [
+        {"label": "Copy", "action": "clipboard-copy"},
+        ...
+      ]
+    }
+  Or a bare JSON array of `{"label": ..., "action": ...}` objects (4..12 items).
+  Invalid/missing files fall back loudly to DEFAULT_RADIAL_ITEMS on stderr.
+"""
+
+from __future__ import annotations
+
+import ctypes.util
+import json
+import math
+import os
+import sys
+from pathlib import Path
+
+LAYER_SHELL_SONAME = "libgtk4-layer-shell.so"
+
+# Default 8-wedge daily actions, ordered clockwise from North (0 = N, 1 = NE,
+# 2 = E, 3 = SE, 4 = S, 5 = SW, 6 = W, 7 = NW).
+DEFAULT_RADIAL_ITEMS: list[dict[str, str]] = [
+    {"label": "Copy", "action": "clipboard-copy"},
+    {"label": "Clear", "action": "clear-textbox"},
+    {"label": "Forward", "action": "key:alt+right"},
+    {"label": "Mid Click", "action": "mouse:middle"},
+    {"label": "Paste", "action": "clipboard-paste"},
+    {"label": "OSK", "action": "toggle-osk"},
+    {"label": "Back", "action": "key:alt+left"},
+    {"label": "Undo", "action": "key:ctrl+z"},
+]
+
+RADIAL_DEADZONE = 0.28
+OVERLAY_SIZE_PX = 420
+
+# Palette tuned to Omarchy's dark frosted panels + deck_osk_wayland's high-
+# contrast active face so the highlighted wedge reads at a glance.
+RING_BG = (0.09, 0.10, 0.13, 0.90)
+WEDGE_ACTIVE_BG = (0.92, 0.95, 1.00, 0.96)
+WEDGE_DIVIDER = (1.0, 1.0, 1.0, 0.14)
+RING_BORDER = (1.0, 1.0, 1.0, 0.22)
+HUB_BG = (0.12, 0.14, 0.18, 0.96)
+HUB_CANCEL_BG = (0.20, 0.22, 0.28, 0.96)
+TEXT_NORMAL = (0.88, 0.91, 0.96, 0.95)
+TEXT_ACTIVE = (0.08, 0.10, 0.14, 1.00)
+TEXT_MUTED = (0.62, 0.67, 0.76, 0.90)
+DOT_FILL = (0.36, 0.72, 1.00, 1.00)
+DOT_RING = (0.06, 0.08, 0.11, 0.90)
+FONT_FAMILY = "Sans"
+
+
+def config_path() -> Path:
+    env_override = os.environ.get("MARKYDECK_RADIAL_CONFIG")
+    if env_override:
+        return Path(env_override)
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg) if xdg else Path.home() / ".config"
+    return base / "markydeck" / "radial.json"
+
+
+def load_radial_items(path: Path | None = None) -> list[dict[str, str]]:
+    """Load wedge definitions from JSON config or return DEFAULT_RADIAL_ITEMS."""
+    cfg = path if path is not None else config_path()
+    if not cfg.is_file():
+        return [dict(item) for item in DEFAULT_RADIAL_ITEMS]
+    try:
+        raw = json.loads(cfg.read_text(encoding="utf-8"))
+        entries = raw.get("items") if isinstance(raw, dict) else raw
+        if not isinstance(entries, list) or not (2 <= len(entries) <= 12):
+            raise ValueError("expected a list of 2..12 radial items")
+        items: list[dict[str, str]] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise ValueError("each radial item must be an object")
+            label = str(entry.get("label", "")).strip()
+            action = str(entry.get("action", "")).strip()
+            if not label or not action:
+                raise ValueError("each radial item needs non-empty label and action")
+            items.append({"label": label, "action": action})
+        return items
+    except (OSError, ValueError, TypeError) as exc:
+        print(
+            f"markydeck-radial: ignoring invalid config {cfg} ({exc}); using defaults",
+            file=sys.stderr,
+            flush=True,
+        )
+        return [dict(item) for item in DEFAULT_RADIAL_ITEMS]
+
+
+def wedge_at(nx: float, ny: float, count: int = 8, deadzone: float = RADIAL_DEADZONE) -> int:
+    """Map normalized pad position (x right, y up, each in [-1, 1]) to wedge index.
+
+    Returns -1 inside `deadzone` (Cancel), else 0..(count-1) clockwise from North.
+    """
+    if count <= 0:
+        return -1
+    if math.hypot(nx, ny) < deadzone:
+        return -1
+    deg = (math.degrees(math.atan2(nx, ny)) + 360.0) % 360.0
+    step = 360.0 / count
+    return int((deg + step / 2.0) // step) % count
+
+
+def format_state_line(active: int, nx: float, ny: float) -> str:
+    return f"active={active} x={nx:.4f} y={ny:.4f}\n"
+
+
+def parse_state_line(line: str) -> tuple[int, float, float] | None:
+    """Parse one wire line `active=<int> x=<float> y=<float>`."""
+    parts = line.strip().split()
+    if not parts:
+        return None
+    kv: dict[str, str] = {}
+    for token in parts:
+        if "=" not in token:
+            return None
+        k, v = token.split("=", 1)
+        kv[k] = v
+    try:
+        active = int(kv["active"])
+        nx = max(-1.0, min(1.0, float(kv.get("x", "0"))))
+        ny = max(-1.0, min(1.0, float(kv.get("y", "0"))))
+    except (KeyError, ValueError):
+        return None
+    return (active, nx, ny)
+
+
+def pump_stdin(fd: int, pending: bytes, state: dict) -> tuple[bytes, bool, bool]:
+    """Drain all available state lines from `fd`. Returns (remaining, drew, eof)."""
+    try:
+        chunk = os.read(fd, 4096)
+    except BlockingIOError:
+        return (pending, False, False)
+    except OSError:
+        return (b"", False, True)
+    if not chunk:
+        return (b"", False, True)
+
+    data = pending + chunk
+    lines = data.split(b"\n")
+    remainder = lines.pop()
+    drew = False
+    for raw in lines:
+        parsed = parse_state_line(raw.decode("utf-8", errors="replace"))
+        if parsed is None:
+            continue
+        active, nx, ny = parsed
+        if (active != state["active"]
+                or abs(nx - state["x"]) > 1e-3
+                or abs(ny - state["y"]) > 1e-3):
+            state["active"] = active
+            state["x"] = nx
+            state["y"] = ny
+            drew = True
+    return (remainder, drew, False)
+
+
+def _ensure_layer_shell_preloaded() -> None:
+    """Re-exec once with gtk4-layer-shell preloaded, if it is not already."""
+    if LAYER_SHELL_SONAME in os.environ.get("LD_PRELOAD", ""):
+        return
+    found = ctypes.util.find_library("gtk4-layer-shell")
+    if not found:
+        print(
+            "markydeck-radial: cannot find gtk4-layer-shell to preload. "
+            "sudo pacman -S --needed gtk4-layer-shell",
+            file=sys.stderr,
+            flush=True,
+        )
+        raise SystemExit(2)
+    env = dict(os.environ)
+    existing = env.get("LD_PRELOAD", "")
+    env["LD_PRELOAD"] = f"{found}:{existing}" if existing else found
+    os.execve(
+        sys.executable,
+        [sys.executable, os.path.abspath(__file__)] + sys.argv[1:],
+        env,
+    )
+
+
+def _draw_centered_text(cr, text: str, cx: float, cy: float, size: float,
+                        colour: tuple[float, float, float, float],
+                        bold: bool = False, max_width: float = 0.0) -> None:
+    import cairo
+
+    weight = cairo.FONT_WEIGHT_BOLD if bold else cairo.FONT_WEIGHT_NORMAL
+    cr.select_font_face(FONT_FAMILY, cairo.FONT_SLANT_NORMAL, weight)
+    font_size = size
+    cr.set_font_size(font_size)
+    ext = cr.text_extents(text)
+    if max_width > 0 and ext.width > max_width:
+        font_size = max(9.0, font_size * (max_width / ext.width))
+        cr.set_font_size(font_size)
+        ext = cr.text_extents(text)
+    cr.set_source_rgba(*colour)
+    cr.move_to(cx - ext.width / 2.0 - ext.x_bearing,
+               cy - ext.height / 2.0 - ext.y_bearing)
+    cr.show_text(text)
+
+
+def draw(cr, items: list[dict[str, str]], active: int, nx: float, ny: float,
+         width: int, height: int) -> None:
+    """Render the transparent floating radial wheel."""
+    import cairo
+
+    cr.save()
+    cr.set_operator(cairo.OPERATOR_SOURCE)
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.0)
+    cr.paint()
+    cr.restore()
+
+    count = len(items)
+    if count <= 0 or width <= 0 or height <= 0:
+        return
+
+    cx = width / 2.0
+    cy = height / 2.0
+    outer_r = min(width, height) * 0.47
+    inner_r = outer_r * 0.34
+    label_r = (outer_r + inner_r) * 0.52
+    step = (2.0 * math.pi) / count
+
+    # Base outer ring
+    cr.new_sub_path()
+    cr.arc(cx, cy, outer_r, 0.0, 2.0 * math.pi)
+    cr.set_source_rgba(*RING_BG)
+    cr.fill()
+
+    # Highlighted wedge slice
+    if 0 <= active < count:
+        center_angle = -math.pi / 2.0 + active * step
+        start_angle = center_angle - step / 2.0
+        end_angle = center_angle + step / 2.0
+        cr.new_path()
+        cr.arc(cx, cy, outer_r - 2.0, start_angle, end_angle)
+        cr.arc_negative(cx, cy, inner_r + 2.0, end_angle, start_angle)
+        cr.close_path()
+        cr.set_source_rgba(*WEDGE_ACTIVE_BG)
+        cr.fill()
+
+    # Crisp radial wedge dividers
+    cr.set_source_rgba(*WEDGE_DIVIDER)
+    cr.set_line_width(1.25)
+    for i in range(count):
+        angle = -math.pi / 2.0 + (i - 0.5) * step
+        cr.move_to(cx + inner_r * math.cos(angle), cy + inner_r * math.sin(angle))
+        cr.line_to(cx + outer_r * math.cos(angle), cy + outer_r * math.sin(angle))
+    cr.stroke()
+
+    # Outer border ring
+    cr.new_sub_path()
+    cr.arc(cx, cy, outer_r - 1.0, 0.0, 2.0 * math.pi)
+    cr.set_source_rgba(*RING_BORDER)
+    cr.set_line_width(1.5)
+    cr.stroke()
+
+    # Wedge labels
+    chord_budget = max(48.0, 2.0 * label_r * math.sin(step / 2.0) * 0.84)
+    for i, item in enumerate(items):
+        angle = -math.pi / 2.0 + i * step
+        lx = cx + label_r * math.cos(angle)
+        ly = cy + label_r * math.sin(angle)
+        is_hot = (i == active)
+        _draw_centered_text(
+            cr,
+            item["label"],
+            lx,
+            ly,
+            size=15.0 if is_hot else 13.5,
+            colour=TEXT_ACTIVE if is_hot else TEXT_NORMAL,
+            bold=is_hot,
+            max_width=chord_budget,
+        )
+
+    # Center hub (shows active action name or "Cancel")
+    cr.new_sub_path()
+    cr.arc(cx, cy, inner_r, 0.0, 2.0 * math.pi)
+    cr.set_source_rgba(*(HUB_CANCEL_BG if active < 0 else HUB_BG))
+    cr.fill()
+    cr.new_sub_path()
+    cr.arc(cx, cy, inner_r, 0.0, 2.0 * math.pi)
+    cr.set_source_rgba(*RING_BORDER)
+    cr.set_line_width(1.5)
+    cr.stroke()
+
+    hub_text = items[active]["label"] if 0 <= active < count else "Cancel"
+    _draw_centered_text(
+        cr,
+        hub_text,
+        cx,
+        cy,
+        size=14.0 if active >= 0 else 13.0,
+        colour=TEXT_NORMAL if active >= 0 else TEXT_MUTED,
+        bold=(active >= 0),
+        max_width=inner_r * 1.65,
+    )
+
+    # Live thumb position indicator (x right, y up -> screen y down)
+    mag = math.hypot(nx, ny)
+    clamped = min(mag, 1.0)
+    if mag > 1e-6:
+        dx = (nx / mag) * clamped * (outer_r - 12.0)
+        dy = -(ny / mag) * clamped * (outer_r - 12.0)
+    else:
+        dx = dy = 0.0
+    px, py = cx + dx, cy + dy
+    cr.new_sub_path()
+    cr.arc(px, py, 7.5, 0.0, 2.0 * math.pi)
+    cr.set_source_rgba(*DOT_RING)
+    cr.fill()
+    cr.new_sub_path()
+    cr.arc(px, py, 5.0, 0.0, 2.0 * math.pi)
+    cr.set_source_rgba(*DOT_FILL)
+    cr.fill()
+
+
+def main() -> int:
+    import argparse
+
+    ap = argparse.ArgumentParser(description="MarkyDeck left-trackpad radial menu overlay")
+    ap.add_argument("--demo", action="store_true",
+                    help="draw a static demo wheel instead of reading stdin")
+    ap.add_argument("--size", type=int, default=OVERLAY_SIZE_PX,
+                    help="square overlay diameter in pixels")
+    args = ap.parse_args()
+
+    _ensure_layer_shell_preloaded()
+
+    try:
+        import gi
+        gi.require_version("Gdk", "4.0")
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Gtk4LayerShell", "1.0")
+        from gi.repository import Gdk, Gtk, GLib, Gtk4LayerShell as LayerShell
+        import cairo
+    except (ImportError, ValueError) as exc:
+        print(
+            f"markydeck-radial: cannot load GTK4 + gtk4-layer-shell ({exc})",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 2
+
+    items = load_radial_items()
+    state = {"active": 0 if args.demo else -1, "x": 0.0, "y": 0.7 if args.demo else 0.0}
+
+    app = Gtk.Application(application_id="dev.markydeck.RadialMenu")
+
+    def on_activate(_app):
+        css = Gtk.CssProvider()
+        css.load_from_data(b"window, window.background { background: transparent; }")
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+
+        window = Gtk.ApplicationWindow(application=app)
+        LayerShell.init_for_window(window)
+        LayerShell.set_layer(window, LayerShell.Layer.OVERLAY)
+        LayerShell.set_namespace(window, "markydeck-radial")
+        LayerShell.set_keyboard_mode(window, LayerShell.KeyboardMode.NONE)
+        LayerShell.set_exclusive_zone(window, 0)
+        window.set_default_size(args.size, args.size)
+
+        area = Gtk.DrawingArea()
+        area.set_content_width(args.size)
+        area.set_content_height(args.size)
+        area.set_draw_func(
+            lambda _a, cr, w, h: draw(cr, items, state["active"], state["x"], state["y"], w, h)
+        )
+        window.set_child(area)
+
+        def apply_empty_input_region(*_args):
+            surface = window.get_surface()
+            if surface is not None:
+                surface.set_input_region(cairo.Region())
+
+        area.connect("resize", apply_empty_input_region)
+        window.present()
+        apply_empty_input_region()
+
+        if args.demo:
+            area.queue_draw()
+            return
+
+        stdin_pending = b""
+
+        def on_stdin(fd, _condition):
+            nonlocal stdin_pending
+            stdin_pending, drew, done = pump_stdin(fd, stdin_pending, state)
+            if drew:
+                area.queue_draw()
+            if done:
+                app.quit()
+                return GLib.SOURCE_REMOVE
+            return GLib.SOURCE_CONTINUE
+
+        GLib.unix_fd_add_full(
+            GLib.PRIORITY_DEFAULT,
+            sys.stdin.fileno(),
+            GLib.IOCondition.IN | GLib.IOCondition.HUP | GLib.IOCondition.ERR,
+            on_stdin,
+        )
+
+    app.connect("activate", on_activate)
+    return app.run([])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

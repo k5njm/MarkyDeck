@@ -362,7 +362,7 @@ read -r -a osk_raw <<<"$(printf '%s' "$osk_line" | sed 's/^OSK_MODULES=(//; s/).
 osk_src_name=$(sed -n 's/^readonly OSK_SRC_NAME=\(.*\)$/\1/p' "$SESSION_SRC" | tr -d "\"'" | head -1)
 launcher_name=$(sed -n 's/^readonly STEAM_LAUNCHER_SRC_NAME=\(.*\)$/\1/p' "$SESSION_SRC" | tr -d "\"'" | head -1)
 [[ -n $launcher_name ]] || fail "cannot derive STEAM_LAUNCHER_SRC_NAME from src/deck-session.sh"
-staged=(deck-session.sh "$mapper_name" "$launcher_name")
+staged=(deck-session.sh "$mapper_name" "$launcher_name" deck_passthrough.py)
 for m in "${osk_raw[@]}"; do
   [[ $m == '$OSK_SRC_NAME' || $m == '${OSK_SRC_NAME}' ]] && m="$osk_src_name"
   [[ -n $m ]] || fail "unresolvable OSK module entry in src/deck-session.sh"
@@ -390,7 +390,7 @@ count "test staged the session payload from canonical src/ (${staged[*]})"
 for f in README LICENSE omarchy-deck-apply-patches 50-omarchy-deck-reapply-patches.hook omarchy-deck-patch-check.service omarchy-deck-greeter.qml omarchy-deck-greeter.metadata.desktop; do
   cp "$PKG_DIR/$f" "$pkg_src/$f" 2>/dev/null || true
 done
-for f in 0010-lock-blank-timer-20s 0020-limine-interface-rotation 0030-screensaver-font-fits-panel 0040-limine-boot-timeout 0050-lock-touch-pinpad; do
+for f in 0010-lock-blank-timer-20s 0020-limine-interface-rotation 0030-screensaver-font-fits-panel 0040-limine-boot-timeout 0050-lock-touch-pinpad 0060-network-wifi-ux; do
   cp "$PKG_DIR/$f.patch" "$pkg_src/$f.patch" 2>/dev/null || true
   cp "$PKG_DIR/$f.meta" "$pkg_src/$f.meta" 2>/dev/null || true
 done
@@ -420,6 +420,7 @@ for f in "${staged[@]}"; do
     base="${f#markydeck/}"
     case "$base" in
       *.c|*-hook|*.service) md_dst="$pkg_dst/usr/share/omarchy-deck/$base" ;;
+      *.desktop) md_dst="$pkg_dst/usr/local/share/applications/$base" ;;
       *) md_dst="$pkg_dst/usr/local/bin/${base%.py}" ;;
     esac
     [[ -f $md_dst ]] \
